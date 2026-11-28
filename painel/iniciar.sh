@@ -11,7 +11,7 @@ URL="http://localhost:$PORTA"
 if ! curl -s "$URL/_stcore/health" | grep -q ok; then
   PYTHONPATH=src nohup .venv/bin/python -m streamlit run painel/app.py \
     --server.port $PORTA --server.headless true --browser.gatherUsageStats false \
-    --server.fileWatcherType none --client.toolbarMode minimal > painel/painel.log 2>&1 &
+    --server.fileWatcherType none --client.toolbarMode minimal --theme.base dark --theme.primaryColor "#3b82f6" > painel/painel.log 2>&1 &
   for i in {1..60}; do
     curl -s "$URL/_stcore/health" | grep -q ok && break
     sleep 1

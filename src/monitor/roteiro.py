@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Protocol
@@ -33,6 +33,7 @@ class Opcao:
     chegada: datetime | None     # horário local de chegada
     escalas: str = ""
     chave: str = ""              # a busca exata (viagem, trecho, datas, adultos): separa configurações antigas
+    companhia: str = ""          # só no mais barato de cada dia (vem do histórico; o voos.json não guarda)
 
 
 class Ligavel(Protocol):  # monitor.models.Rota
@@ -70,7 +71,7 @@ def opcoes(linhas: Iterable[dict]) -> dict[str, dict[date, Opcao]]:
             volta=date.fromisoformat(l["volta"]) if l.get("volta") else None, preco=float(l["preco"]),
             fonte=l["fonte"], vendedor=l.get("vendedor") or "", link=l.get("link") or "", coleta=l["_ts"],
             partida=_dt(l.get("ida_partida")), chegada=_dt(l.get("ida_chegada")),
-            escalas=l.get("ida_conexoes") or "", chave=l["chave"],
+            escalas=l.get("ida_conexoes") or "", chave=l["chave"], companhia=l.get("companhia") or "",
         )
         atual = saida.setdefault(o.rota_id, {}).get(o.data)
         if atual is None or o.preco < atual.preco:
@@ -144,8 +145,14 @@ def todos_os_voos(melhores: dict[str, dict[date, Opcao]],
         for dia in set(melhores.get(rota, {})) | set(voos.get(rota, {})):
             lista = list(voos.get(rota, {}).get(dia) or [])
             m = melhores.get(rota, {}).get(dia)
-            if m and m not in lista:
-                lista.append(m)
+            if m:
+                # o mesmo voo pode vir dos dois lados: o do histórico traz a companhia
+                igual = next((i for i, o in enumerate(lista) if o.partida == m.partida and abs(o.preco - m.preco) < 0.01
+                              and o.fonte == m.fonte), None)
+                if igual is None:
+                    lista.append(m)
+                elif m.companhia and not lista[igual].companhia:
+                    lista[igual] = replace(lista[igual], companhia=m.companhia)
             saida.setdefault(rota, {})[dia] = sorted(lista, key=lambda o: o.preco)
     return saida
 

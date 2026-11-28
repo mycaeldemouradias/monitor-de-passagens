@@ -6,6 +6,7 @@ Abrir: dois cliques no aplicativo "Abrir painel" (chama painel/iniciar.sh), ou
 from __future__ import annotations
 
 import json
+from html import escape as html_esc
 import os
 import re
 import subprocess
@@ -24,8 +25,8 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
 from monitor.aeroportos import mesma_cidade, rotulo, todos as aeroportos  # noqa: E402
-from monitor.calendario import (CORES_PRECO, MESES, _quando, calendario_html, cidade_curta, cor_da_faixa,  # noqa: E402
-                               faixas_de_preco,
+from monitor.calendario import (CORES_PRECO, CORES_PRECO_ESCURO, MESES, _quando, calendario_html, cidade_curta,  # noqa: E402
+                               cor_da_faixa, cores_das_cidades, faixas_de_preco, locais_do_roteiro,
                                menores_do_dia, noites_do_calendario)
 from monitor.config import CONFIG_PADRAO, Geral, carregar, expandir_datas, intervalo_min, ler_pausas  # noqa: E402
 from monitor.models import DIAS  # noqa: E402
@@ -786,7 +787,8 @@ def calendario_clicavel(html_cal: str, selecionados: list[str], chave: str) -> t
         import streamlit.components.v1 as components
         _calendario_clicavel = components.declare_component(
             "calendario_clicavel", path=str(Path(__file__).resolve().parent / "componentes" / "calendario"))
-    valor = _calendario_clicavel(html=html_cal, selecionados=selecionados, key=chave, default=None)
+    valor = _calendario_clicavel(html=html_cal, selecionados=selecionados, key=chave, default=None,
+                                 cor_titulo="#fafafa" if tema_atual() == "escuro" else "#111827")
     if not valor:
         return selecionados, None
     noite = valor.get("noite")
@@ -912,13 +914,37 @@ def hospedagem_atual():
 ARQ_SIMULACOES = Path(__file__).resolve().parent / "simulacoes.json"  # só no Mac (fora do Git)
 
 
+def tema_atual() -> str:
+    """"escuro" ou "claro": a escolha do botão no topo (guardada em painel/simulacoes.json)."""
+    return st.session_state.get("_tema", "escuro")
+
+
+def escolher_tema() -> None:
+    """Botão 🌙/☀️ no topo de todas as páginas. A escolha vale para o painel todo e fica guardada."""
+    pref = _sim_ler().get("tema", "escuro")
+    st.session_state["_tema"] = pref
+    base = "light" if pref == "claro" else "dark"
+    if st._config.get_option("theme.base") != base:  # o Streamlit não tem troca de tema oficial em execução
+        st._config.set_option("theme.base", base)
+        st.rerun()
+    _, c = st.columns([7, 1.7])
+    novo = c.segmented_control("Tema", ["escuro", "claro"], default=pref, key="tema_painel",
+                               label_visibility="collapsed",
+                               format_func=lambda t: "🌙 Escuro" if t == "escuro" else "☀️ Claro")
+    if novo and novo != pref:
+        arq = _sim_ler()
+        arq["tema"] = novo
+        _sim_gravar(arq)
+        st.rerun()
+
+
 def _sim_ler() -> dict:
     try:
         d = json.loads(ARQ_SIMULACOES.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         d = {}
-    return {"atual": d.get("atual") or {"marcados": [], "voos": {}, "noites": {}}, "salvas": d.get("salvas") or {},
-            "calendario": d.get("calendario") or {}}
+    return {**d, "atual": d.get("atual") or {"marcados": [], "voos": {}, "noites": {}},
+            "salvas": d.get("salvas") or {}, "calendario": d.get("calendario") or {}}
 
 
 def _sim_gravar(d: dict) -> None:
@@ -1107,7 +1133,7 @@ def tela_simulador() -> None:
                        + calendario_html(a, m, op, list(op), cen, nomes, voos, rotas_lig, clicavel=True,
                                          problemas=problemas_sel,
                                          noites=noites_do_calendario(ns, cs_h, cfg_h) if ns else None,
-                                         somente=somente)
+                                         somente=somente, tema=tema_atual())
                        for a, m in meses_da_visao(meses_sel, somente))
     novos, noite = calendario_clicavel(html_cal, marcados, "sim_cal")
     if noite:
@@ -1287,11 +1313,20 @@ def _legenda_precos(faixas: list) -> str:
         len(faixas), ["mais barato", "barato", "médio", "mais caro"])
     itens = "".join(
         f'<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap">'
-        f'<span style="width:14px;height:14px;border-radius:4px;background:{cor_da_faixa(i, len(faixas))};display:inline-block"></span>'
+        f'<span style="width:14px;height:14px;border-radius:4px;background:{cor_da_faixa(i, len(faixas), tema_atual() == 'escuro')};display:inline-block"></span>'
         f'{nomes_f[i]}: {brl(de)} – {brl(ate)}</span>' for i, (de, ate) in enumerate(faixas))
     return (f'<div style="font-size:.85rem;margin:-4px 0 6px">{itens}'
             '<span style="opacity:.75;white-space:nowrap">· menor preço de cada dia, entre as viagens e meses escolhidos · '
             'clique num dia para ver os voos</span></div>')
+
+
+def _legenda_cidades(cores: dict[str, str]) -> str:
+    """Legenda da faixa colorida no topo de cada dia: em que cidade você estaria."""
+    itens = "".join(f'<span style="display:inline-flex;align-items:center;gap:6px;margin-right:14px;white-space:nowrap">'
+                    f'<span style="width:18px;height:5px;border-radius:2px;background:{c};display:inline-block"></span>'
+                    f'{html_esc(n)}</span>' for n, c in cores.items())
+    return (f'<div style="font-size:.85rem;margin:0 0 4px">📍 {itens}'
+            '<span style="opacity:.75;white-space:nowrap">faixa no topo do dia = onde você estaria</span></div>')
 
 
 def _legenda_trechos() -> str:
@@ -1300,7 +1335,7 @@ def _legenda_trechos() -> str:
     itens = "".join(
         f'<span style="display:inline-flex;align-items:center;gap:6px;margin-right:14px;white-space:nowrap">'
         f'<span style="width:14px;height:14px;border-radius:4px;background:{c};display:inline-block"></span>{n}</span>'
-        for c, n in zip(CORES_PRECO, nomes_f))
+        for c, n in zip(CORES_PRECO_ESCURO if tema_atual() == "escuro" else CORES_PRECO, nomes_f))
     return (f'<div style="font-size:.85rem;margin:-4px 0 6px">{itens}'
             '<span style="white-space:nowrap">🔵 no roteiro · ❌ choque · ⚠️ fora das ligações</span><br>'
             '<span style="opacity:.75">Valores em R$ sem centavos. A cor compara cada trecho com ele mesmo nos outros dias (ex.: o OPO→ORY verde é o '
@@ -1579,18 +1614,21 @@ def tela_calendario() -> None:
             st.markdown(_legenda_trechos(), unsafe_allow_html=True)
         else:
             st.caption("★ verde = mais barato do dia · 🔵 azul = no roteiro · ❌ vermelho = choque de horário · "
-                       "⚠️ laranja = fora das ligações · fundo colorido = cidade onde você estaria · "
-                       "+N voos = abre todos os voos do dia")
+                       "⚠️ laranja = fora das ligações · +N voos = abre todos os voos do dia")
 
     # ---- calendário de todas as passagens + calendário da rota
     with col_cal:
+        if cen_ed:
+            _, cids = locais_do_roteiro(cen_ed)
+            st.markdown(_legenda_cidades(cores_das_cidades(cids, tema_atual() == "escuro")), unsafe_allow_html=True)
         if not meses and not somente:
             st.info("Escolha ao menos uma viagem em 🧭 Viagens.")
         else:
             html_cal = "".join(f"<h4>{MESES[m - 1].capitalize()} de {a}</h4>"
                                + calendario_html(a, m, op, ids if somente else sel, cen_ed, nomes, voos, rotas_lig,
                                                  clicavel=True, problemas=problemas, somente=somente, modo=modo,
-                                                 max_por_dia=3 if modo == "detalhado" else None, faixas=faixas)
+                                                 max_por_dia=3 if modo == "detalhado" else None, faixas=faixas,
+                                                 tema=tema_atual())
                                for a, m in meses_da_visao(meses_sel, somente))
             novos, _ = calendario_clicavel(html_cal, marcados, "cal_clicavel")
             novos_marcados(novos)
@@ -1607,7 +1645,8 @@ def tela_calendario() -> None:
             html_rota = "".join(f"<h4>{MESES[m - 1].capitalize()} de {a}</h4>"
                                 + calendario_html(a, m, op, ids, cen_ed, nomes, voos, rotas_lig, clicavel=True,
                                                   problemas=problemas, somente=rota, noites_editaveis=False,
-                                                  noites=noites_do_calendario(ns, cs_h, cfg_h) if ns else None)
+                                                  noites=noites_do_calendario(ns, cs_h, cfg_h) if ns else None,
+                                                  tema=tema_atual())
                                 for a, m in meses_da_visao([], rota))
             novos, _ = calendario_clicavel(html_rota, marcados, "cal_rota")
             novos_marcados(novos)
@@ -1649,7 +1688,7 @@ def tela_calendario() -> None:
 
         st.divider()
         nome_g = st.text_input("Nome para guardar", placeholder="Ex.: via Paris, volta 01/03", key="cal_nome")
-        b1, b2, b3 = st.columns(3)
+        b1 = b2 = b3 = st  # um embaixo do outro: a coluna é estreita
         if b1.button("💾 Guardar", disabled=not (nome_g.strip() and marcados), key="cal_guardar",
                      use_container_width=True, help="Guarda em Simular viagem → Simulações salvas"):
             arquivo = _sim_ler()
@@ -2452,4 +2491,5 @@ with st.sidebar:
         st.stop()
     if os.getenv("MONITOR_DADOS"):
         st.caption(f"Dados lidos de: {DADOS}")
+escolher_tema()
 st.navigation(list(PAGINAS.values())).run()
