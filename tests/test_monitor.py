@@ -522,10 +522,15 @@ def test_resumo_diario_uma_vez_por_dia_a_partir_da_hora(tmp_path):
     h.registrar([_oferta(620)], sete_recife)                        # preço desta rodada
     rota = _rota(id="r", nome="Férias", preco_alvo=500)
     texto = montar_resumo(h.csv, [rota, _rota(id="outra")], sete_recife)
-    assert "Férias — REC → GRU" in texto and "R$ 620,00" in texto
+    assert "Férias — REC → GRU" in texto and "agora: R$ 620,00" in texto
     assert "R$ 700,00" not in texto and "R$ 650,00" not in texto and "R$ 680,00" not in texto
-    assert "menor já visto" not in texto and "abaixo de R$ 500,00" in texto
+    assert "menor: é o preço de agora" in texto and "abaixo de R$ 500,00" in texto
     assert "outra" in texto and "sem preço retornado nesta rodada" in texto
+
+    # o preço de agora subiu: mostra os dois (o menor com a data do voo e quando foi visto)
+    h.registrar([_oferta(690)], sete_recife + timedelta(hours=2))
+    texto = montar_resumo(h.csv, [rota], sete_recife + timedelta(hours=2))
+    assert "agora: R$ 690,00" in texto and "menor: R$ 620,00 · 10/03 (só ida) · visto em 21/11 07:17" in texto
 
 
 def test_partes_em_varios_computadores_e_juntar(tmp_path, monkeypatch):
@@ -959,3 +964,106 @@ def test_cotacao_do_google_e_reserva(monkeypatch):
     base.cotacao_para_brl.cache_clear()
     assert base.cotacao_para_brl("USD") == 5.9293
     base.cotacao_para_brl.cache_clear()
+
+
+def test_total_unico_do_roteiro():
+    from monitor.hospedagem import total_roteiro
+
+    # voos de 1 pessoa R$ 3.000; hospedagem R$ 2.000 cobrada para 2 hóspedes
+    assert total_roteiro(3000, 2000, 2, 1) == {"voos": 3000, "hospedagem": 1000, "total": 4000}
+    assert total_roteiro(3000, 2000, 2, 2) == {"voos": 6000, "hospedagem": 2000, "total": 8000}
+    assert total_roteiro(3000, 0, 2, 1)["total"] == 3000          # sem hospedagem (ou ainda sem preço)
+    assert total_roteiro(3000, 900, 0, 1)["hospedagem"] == 900     # hóspedes inválido conta como 1
+
+
+def test_noites_seguidas_viram_uma_estadia():
+    from monitor.hospedagem import Noite, blocos_de_noites
+
+    d = date(2027, 2, 3)
+    ns = [Noite(d, "LIS", "aviao", "aviao"),
+          Noite(d + timedelta(days=1), "LIS", "g:lisboa", "g:lisboa"),
+          Noite(d + timedelta(days=2), "LIS", "g:lisboa", "g:lisboa"),
+          Noite(d + timedelta(days=3), "LIS", "casa", "g:lisboa"),      # você mudou só esta noite
+          Noite(d + timedelta(days=4), "CDG", "g:paris", "g:paris")]
+    blocos = blocos_de_noites(list(reversed(ns)))
+    assert [[n.data.day for n in b] for b in blocos] == [[3], [4, 5], [6], [7]]
+
+
+def test_faixas_de_preco_do_mapa():
+    from monitor.calendario import faixa_do_preco, faixas_de_preco
+
+    faixas = faixas_de_preco([800, 100, 200, 300, 400, 500, 600, 700])
+    assert faixas == [(100, 300), (300, 500), (500, 700), (700, 800)]
+    assert [faixa_do_preco(p, faixas) for p in (100, 300, 301, 650, 800)] == [0, 0, 1, 2, 3]
+    assert faixas_de_preco([]) == [] and faixas_de_preco([500, 500]) == [(500, 500)]
+
+
+def test_mapa_mostra_o_menor_do_dia_e_detalhado_limita_a_3():
+    from monitor.calendario import calendario_html, menores_do_dia
+    from monitor.roteiro import Opcao
+
+    agora = datetime(2026, 11, 28, 12)
+    def o(r, preco):
+        return Opcao(r, "LIS", r.upper()[:3], date(2027, 2, 9), None, preco, "skiplagged", "", "", agora,
+                     datetime(2027, 2, 9, 10), datetime(2027, 2, 9, 13))
+    op = {r: {date(2027, 2, 9): o(r, p)} for r, p in (("cdg", 400), ("ory", 300), ("bva", 200), ("opo", 500), ("mad", 600))}
+    assert menores_do_dia(op, list(op))[date(2027, 2, 9)].preco == 200
+    mapa = calendario_html(2027, 2, op, list(op), None, {}, modo="mapa", faixas=[(200, 600)])
+    assert mapa.count('class="mapa"') == 1 and "R$ 200,00" in mapa and 'data-dia="2027-02-09"' in mapa
+    det = calendario_html(2027, 2, op, list(op), None, {}, max_por_dia=3)
+    assert det.count('class="chip') == 3 and "+2 voos" in det
+
+
+def test_todos_os_voos_numa_linha_com_cor_do_trecho():
+    from monitor.calendario import CORES_PRECO, calendario_html
+    from monitor.roteiro import Opcao
+
+    agora = datetime(2026, 11, 28, 12)
+    def o(dia, preco):
+        return Opcao("ory", "OPO", "ORY", date(2027, 2, dia), None, preco, "skiplagged", "", "", agora,
+                     datetime(2027, 2, dia, 9, 30), datetime(2027, 2, dia, 12, 40))
+    op = {"ory": {date(2027, 2, d): o(d, p) for d, p in ((9, 128.09), (10, 300), (11, 500), (12, 900))}}
+    h = calendario_html(2027, 2, op, ["ory"], None, {}, clicavel=True, modo="todos")
+    assert h.count("chip mini") == 4 and "<b>128</b>" in h and "R$ 128,09" in h       # curto + exato no título
+    assert f"background:{CORES_PRECO[0]}" in h and f"background:{CORES_PRECO[-1]}" in h  # dia barato × caro do trecho
+    assert 'class="num" data-dia="2027-02-09"' in h
+
+
+def _voo_plan(rota, o, d, sai, chega, preco):
+    from monitor.roteiro import Opcao
+    s, c = datetime.fromisoformat(sai), datetime.fromisoformat(chega)
+    return Opcao(rota, o, d, s.date(), None, preco, "skiplagged", "", "", datetime(2026, 11, 28), s, c)
+
+
+def test_planejador_acha_escala_por_conta_e_respeita_noites():
+    from monitor.planejador import Parada, escalas_por_conta, planejar
+
+    v = [_voo_plan("rec-lis", "REC", "LIS", "2027-02-03T10:00", "2027-02-04T01:00", 2000),
+         _voo_plan("rec-sid", "REC", "SID", "2027-02-03T08:00", "2027-02-03T13:00", 500),
+         _voo_plan("sid-lis", "SID", "LIS", "2027-02-03T18:00", "2027-02-03T23:00", 300),    # 5h de escala: vale
+         _voo_plan("sid-opo", "SID", "OPO", "2027-02-05T18:00", "2027-02-05T23:00", 100),    # 53h: não é escala
+         _voo_plan("lis-cdg", "LIS", "CDG", "2027-02-05T09:00", "2027-02-05T12:00", 200),    # 1 noite em Portugal
+         _voo_plan("lis-cdg", "LIS", "CDG", "2027-02-08T09:00", "2027-02-08T12:00", 150)]    # 4 noites
+    voos = {}
+    for o in v:
+        voos.setdefault(o.rota_id, {}).setdefault(o.data, []).append(o)
+    rec, pt, cdg = frozenset({"REC"}), frozenset({"LIS", "OPO"}), frozenset({"CDG"})
+
+    melhor = planejar([Parada("REC", rec), Parada("Portugal", pt)], voos)[0]
+    assert melhor.total == 800 and escalas_por_conta(melhor) == ["SID"]
+    assert planejar([Parada("REC", rec), Parada("Portugal", pt)], voos, com_escala=False)[0].total == 2000
+
+    livre = planejar([Parada("REC", rec), Parada("Portugal", pt), Parada("Paris", cdg)], voos)[0]
+    assert livre.total == 950                                    # noites livres: escolhe o dia mais barato
+    duas = planejar([Parada("REC", rec), Parada("Portugal", pt, 1, 2), Parada("Paris", cdg)], voos)[0]
+    assert duas.total == 1000 and duas.voos[-1].partida.day == 5  # 1 a 2 noites: só o voo do dia 5 serve
+
+
+def test_lugares_por_pais_cidade_e_aeroporto():
+    from monitor.planejador import lugares
+
+    L = lugares({"LIS", "OPO", "CDG", "ORY", "REC"})
+    pt = next(k for k in L if k.startswith("🌍") and "Portugal" in k)
+    assert L[pt] == {"LIS", "OPO"}
+    assert any(k.startswith("🏙️") and L[k] == {"CDG", "ORY"} for k in L)   # Paris: os dois aeroportos
+    assert any(k.startswith("✈️ REC") for k in L)

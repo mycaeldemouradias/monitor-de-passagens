@@ -233,6 +233,26 @@ def total_hospedagem(cs: list[Custo]) -> tuple[float, int]:
     return sum(c.total for c in cs if c.total is not None), sum(1 for c in cs if c.total is None)
 
 
+def total_roteiro(voos_pp: float, hosp: float, hospedes: int, pessoas: int) -> dict[str, float]:
+    """O total único do roteiro para `pessoas` (passagens de 1 pessoa × pessoas + a parte delas na hospedagem,
+    que é cobrada pelos `hospedes` do cadastro)."""
+    hospedes = max(int(hospedes or 1), 1)
+    voos, estadia = voos_pp * pessoas, hosp * pessoas / hospedes
+    return {"voos": voos, "hospedagem": estadia, "total": voos + estadia}
+
+
+def blocos_de_noites(ns: list[Noite]) -> list[list[Noite]]:
+    """Noites seguidas com a mesma escolha viram um bloco (uma estadia), na ordem da viagem."""
+    blocos: list[list[Noite]] = []
+    for n in sorted(ns, key=lambda n: n.data):
+        ult = blocos[-1][-1] if blocos else None
+        if ult and ult.tipo == n.tipo and ult.aeroporto == n.aeroporto and n.data == ult.data + timedelta(days=1):
+            blocos[-1].append(n)
+        else:
+            blocos.append([n])
+    return blocos
+
+
 # ------------------------------------------------------------------ busca no Airbnb
 _PRECO = re.compile(r"novo preço total é R\$\s?([\d.]+(?:,\d{1,2})?)|Total:\s*R\$\s?([\d.]+(?:,\d{1,2})?)")
 _NAO_SERVE = ("Estadia mínima", "Estadia máxima", "não estão disponíveis", "não está disponível",

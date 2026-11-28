@@ -1,4 +1,4 @@
-"""Resumo diário no Telegram: o melhor preço encontrado na rodada mais recente.
+"""Resumo diário no Telegram: o melhor preço da rodada mais recente e o menor já registrado.
 
 Sai uma vez por dia, na primeira rodada a partir de `resumo_diario_hora` (hora de Recife). Durante o
 dia, os avisos só saem quando o preço bate uma das regras (preço-alvo, menor já visto ou queda de X%).
@@ -10,7 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .config import Geral
+from .config import Geral, consultas_da_rota
 from .historico import Estado
 from .models import Rota
 from .regras import brl
@@ -52,7 +52,8 @@ def montar_resumo(arq_csv: Path, rotas: list[Rota], agora: datetime, todas: list
     nomes = {r.id: r.nome or r.id for r in por_id.values()}
     rodada = agora.astimezone(FUSO)
     partes = [f"☀️ Resumo das passagens — {rodada:%d/%m}",
-              f"Melhor preço retornado na última rodada ({rodada:%H:%M} Recife):"]
+              f"💰 agora = melhor preço da última rodada ({rodada:%H:%M} Recife) · "
+              "📉 menor = o menor já registrado para as mesmas datas"]
     for rota in rotas:
         da_rota = [l for l in linhas if l.get("rota_id") == rota.id]
         atuais = [l for l in da_rota if l["_ts"] == agora]
@@ -64,7 +65,19 @@ def montar_resumo(arq_csv: Path, rotas: list[Rota], agora: datetime, todas: list
         # consolidadas nesta execução e então mostramos a melhor data/preço atual.
         m = min(atuais, key=lambda l: l["_preco"])
         onde = m["fonte"] + (f" ({m['vendedor']})" if m.get("vendedor") else "")
-        texto = f"{titulo}\n💰 {brl(m['_preco'])} · {_datas(m)} · {onde}"
+        texto = f"{titulo}\n💰 agora: {brl(m['_preco'])} · {_datas(m)} · {onde}"
+        # o menor já registrado, só nas buscas que a viagem faz hoje (datas que já passaram ou de uma
+        # configuração antiga, como outra data ou nº de adultos, ficam de fora)
+        try:
+            chaves = {c.chave for c in consultas_da_rota(rota, "BRL", rodada.date())}
+        except Exception:  # noqa: BLE001 — sem a lista de buscas, compara com tudo da viagem
+            chaves = {l.get("chave") for l in da_rota}
+        menor = min((l for l in da_rota if l.get("chave") in chaves), key=lambda l: l["_preco"], default=m)
+        if menor["_preco"] < m["_preco"] - 0.005:
+            texto += (f"\n📉 menor: {brl(menor['_preco'])} · {_datas(menor)} · "
+                      f"visto em {menor['_ts'].astimezone(FUSO):%d/%m %H:%M}")
+        else:
+            texto += "\n📉 menor: é o preço de agora (o menor já registrado)"
         if rota.preco_alvo:
             texto += f"\n   seu aviso: abaixo de {brl(rota.preco_alvo)}"
         anteriores = [a for a in rota.depois_de if a in por_id]

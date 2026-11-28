@@ -40,7 +40,15 @@
         const id = el.dataset.id;
         selecionados.has(id) ? selecionados.delete(id) : selecionados.add(id);
         marcar();
-        enviar("streamlit:setComponentValue", { value: { voos: Array.from(selecionados) }, dataType: "json" });
+        enviar("streamlit:setComponentValue", { value: { voos: Array.from(selecionados), t: Date.now() }, dataType: "json" });
+      };
+    });
+    // dia (Mapa de preços) ou "+N voos": pede a janela com todos os voos daquele dia
+    document.querySelectorAll("[data-dia]").forEach(el => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        enviar("streamlit:setComponentValue", { value: {
+          voos: Array.from(selecionados), dia: el.dataset.dia, t: Date.now() }, dataType: "json" });
       };
     });
     // 🌙 onde dorme: devolve só a noite que você trocou (com a hora, para contar como mudança nova)
