@@ -35,6 +35,20 @@ def _datas(linha: dict) -> str:
     return ida + (f" → {date.fromisoformat(linha['volta']):%d/%m}" if linha.get("volta") else " (só ida)")
 
 
+def _aviso_fora_da_curva(menor: dict, mesma_busca: list[dict]) -> str:
+    """Marca (não esconde) um menor preço que apareceu uma vez só e ficou abaixo da metade do normal para
+    aquela mesma data: pode ter sido erro da fonte (ex.: opo-gig R$ 522 em 22/11, com a API antiga)."""
+    precos = sorted(l["_preco"] for l in mesma_busca)
+    if len(precos) < 5:
+        return ""
+    mediana = precos[len(precos) // 2]
+    parecidos = sum(1 for p in precos if p <= menor["_preco"] * 1.1)
+    if menor["_preco"] < mediana * 0.5 and parecidos == 1:
+        return (f"\n   ⚠️ leitura isolada, bem abaixo das outras dessa data (normal ~{brl(mediana)}): "
+                "pode ter sido erro da fonte")
+    return ""
+
+
 def montar_resumo(arq_csv: Path, rotas: list[Rota], agora: datetime, todas: list[Rota] | None = None,
                   arq_voos: Path | None = None) -> str:
     linhas = []
@@ -76,6 +90,7 @@ def montar_resumo(arq_csv: Path, rotas: list[Rota], agora: datetime, todas: list
         if menor["_preco"] < m["_preco"] - 0.005:
             texto += (f"\n📉 menor: {brl(menor['_preco'])} · {_datas(menor)} · "
                       f"visto em {menor['_ts'].astimezone(FUSO):%d/%m %H:%M}")
+            texto += _aviso_fora_da_curva(menor, [l for l in da_rota if l.get("chave") == menor.get("chave")])
         else:
             texto += "\n📉 menor: é o preço de agora (o menor já registrado)"
         if rota.preco_alvo:

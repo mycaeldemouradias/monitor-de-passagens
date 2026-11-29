@@ -26,8 +26,9 @@ sys.path.insert(0, str(RAIZ / "src"))
 
 from monitor.aeroportos import mesma_cidade, rotulo, todos as aeroportos  # noqa: E402
 from monitor.calendario import (CORES_PRECO, CORES_PRECO_ESCURO, MESES, _quando, calendario_html, cidade_curta,  # noqa: E402
-                               cor_da_faixa, cores_das_cidades, faixas_de_preco, locais_do_roteiro,
-                               menores_do_dia, noites_do_calendario)
+                               cor_da_faixa, cores_das_cidades, faixas_de_preco, ha_quanto, horas_desde,
+                               locais_do_roteiro, resumo_do_historico,
+                               menores_do_dia, noites_do_calendario, resumo_das_noites)
 from monitor.config import CONFIG_PADRAO, Geral, carregar, expandir_datas, intervalo_min, ler_pausas  # noqa: E402
 from monitor.models import DIAS  # noqa: E402
 from monitor.regras import brl  # noqa: E402
@@ -544,7 +545,10 @@ def referencia_preco(id_: str | None) -> None:
 
 
 def tela_viagens() -> None:
-    st.title("✈️ Minhas viagens")
+    cabecalho("✈️ Minhas viagens", "As viagens que o monitor procura: datas, avisos de preço e o preço mais recente de cada uma.",
+              "- **➕ Nova viagem** cadastra; dá para pôr vários aeroportos de saída e de chegada (cada par vira uma busca).\n"
+              "- **Ligada** liga/desliga a busca (vale no GitHub depois de publicar).\n"
+              "- 📅 abre o calendário só com esta viagem · 📈 abre o gráfico de preços · ✏️ editar · 🧪 testar · 🗑️ excluir.")
     g = geral()
     try:
         lista = viagens()
@@ -636,15 +640,19 @@ def tela_viagens() -> None:
                 st.toggle("Ligada", value=bool(v.get("ativa", True)), key=chave,
                           on_change=alternar_viagem, args=(v["id"], chave),
                           help="Desligada = o monitor não procura esta viagem (a partir da próxima rodada).")
-                b1, b2, b3 = st.columns(3)
-                if b1.button("✏️", key=f"ed_{v['id']}", help="Editar"):
+                g1, g2, b1, b2, b3 = st.columns(5, gap="small")
+                if g1.button("📅", key=f"cal_{v['id']}", help="Ver no calendário (só esta viagem)", use_container_width=True):
+                    ir_para_calendario([x["id"] for x in sib])
+                if g2.button("📈", key=f"gr_{v['id']}", help="Ver o gráfico de preços", use_container_width=True):
+                    ir_para_grafico(v["id"])
+                if b1.button("✏️", key=f"ed_{v['id']}", help="Editar", use_container_width=True):
                     limpar_formulario()
                     st.session_state["editando"] = v["id"]
                     st.rerun()
-                if b2.button("🧪", key=f"te_{v['id']}", help="Testar agora"):
+                if b2.button("🧪", key=f"te_{v['id']}", help="Testar agora", use_container_width=True):
                     st.session_state["testar_sel"] = v["id"]
                     st.switch_page(PAGINAS["testar"])
-                if b3.button("🗑️", key=f"ex_{v['id']}", help="Excluir"):
+                if b3.button("🗑️", key=f"ex_{v['id']}", help="Excluir", use_container_width=True):
                     confirmar_exclusao(v["id"])
 
     freq = frequencia(lista, g)
@@ -829,9 +837,13 @@ def mostrar_total_hospedagem(voos_pp: float, hosp: float, sem_preco: int, cs: li
     n = cfg.hospedes
     col, lado = st.columns([3, 1.3])
     with col:
+        def estadia(div: int) -> str:  # sem preço ainda: "a buscar" (nunca R$ 0,00 como se fosse de graça)
+            if sem_preco and not hosp:
+                return "a buscar"
+            return brl(hosp / div) + (f" + {sem_preco} a buscar" if sem_preco else "")
         linhas = "".join(
-            f"<tr><td><b>{titulo}</b></td><td>{brl(voos_pp * mult)}</td><td>{brl(hosp / div)}</td>"
-            f"<td><b>{brl(voos_pp * mult + hosp / div)}</b></td></tr>"
+            f"<tr><td><b>{titulo}</b></td><td>{brl(voos_pp * mult)}</td><td>{estadia(div)}</td>"
+            f"<td><b>{brl(voos_pp * mult + hosp / div)}</b>{' + hospedagem a buscar' if sem_preco else ''}</td></tr>"
             for titulo, mult, div in (("👤 Por pessoa", 1, n), (f"👥 Para {n} pessoas", n, 1)))
         st.markdown(
             '<table style="width:100%;font-size:1.15rem;border-collapse:collapse"><tr style="font-size:.85rem;opacity:.75">'
@@ -849,18 +861,13 @@ def buscar_hospedagem_faltando(sem_preco: int, cs: list, cfg, precos: dict) -> N
     """Aviso "total incompleto" + busca (aqui no Mac) dos preços de hospedagem que faltam."""
     from monitor.hospedagem import buscar, gravar_precos, juntar, ler_precos, pedidos_faltando
     faltam = pedidos_faltando([c.reserva for c in cs if c.total is None and c.situacao == "sem_preco"], cfg, precos, 1e9)
-    # busca sozinha o que você acabou de mudar; cada consulta só uma vez por sessão, para não repetir
-    # sem parar se o site não responder (aí fica o botão)
-    tentadas = st.session_state.setdefault("hosp_tentadas", set())
-    novas = [f for f in faltam if f not in tentadas]
     if sem_preco:
         st.warning(f"⏳ Falta o preço de {sem_preco} hospedagem(ns): o total está incompleto.")
-    auto = bool(novas) and len(novas) <= BUSCA_AUTO_MAX
-    if auto or (faltam and st.button(f"🔎 Buscar agora ({len(faltam)} consulta(s), ~{len(faltam) * 12 // 60 + 1} min)",
-                                     key=f"buscar_hosp_{len(faltam)}",
-                                     help="Busca no Airbnb/Booking, aqui no Mac, o preço das hospedagens que faltam.")):
-        pedidos = novas if auto else faltam
-        tentadas.update(pedidos)
+    # só busca com um clique: abrir uma página nunca pode buscar nem gastar nada (pedido de 28/11/2026)
+    if faltam and st.button(f"🔎 Buscar agora ({len(faltam)} consulta(s), ~{len(faltam) * 12 // 60 + 1} min)",
+                            key=f"buscar_hosp_{len(faltam)}",
+                            help="Busca no Airbnb/Booking, aqui no Mac, o preço das hospedagens que faltam."):
+        pedidos = faltam
         arq = DADOS / "hospedagens.json"
         with st.spinner(f"Buscando o preço da hospedagem no Airbnb/Booking ({len(pedidos)} consulta(s), "
                         f"~{len(pedidos) * 12 // 60 + 1} min)…"):
@@ -871,7 +878,6 @@ def buscar_hospedagem_faltando(sem_preco: int, cs: list, cfg, precos: dict) -> N
         st.rerun()
 
 
-BUSCA_AUTO_MAX = 8  # até quantas consultas de hospedagem o painel faz sozinho (~12 s cada)
 
 
 def acompanhar_salvas() -> None:
@@ -914,6 +920,14 @@ def hospedagem_atual():
 ARQ_SIMULACOES = Path(__file__).resolve().parent / "simulacoes.json"  # só no Mac (fora do Git)
 
 
+CSS_COMUM = """<style>
+/* todas as abas: menos espaço vazio no topo; preço nunca separado do R$ */
+.block-container{padding-top:1.6rem}
+.rs{white-space:nowrap}
+h1{padding-top:.2rem}
+</style>"""
+
+
 def tema_atual() -> str:
     """"escuro" ou "claro": a escolha do botão no topo (guardada em painel/simulacoes.json)."""
     return st.session_state.get("_tema", "escuro")
@@ -927,10 +941,11 @@ def escolher_tema() -> None:
     if st._config.get_option("theme.base") != base:  # o Streamlit não tem troca de tema oficial em execução
         st._config.set_option("theme.base", base)
         st.rerun()
-    _, c = st.columns([7, 1.7])
-    novo = c.segmented_control("Tema", ["escuro", "claro"], default=pref, key="tema_painel",
-                               label_visibility="collapsed",
-                               format_func=lambda t: "🌙 Escuro" if t == "escuro" else "☀️ Claro")
+    st.markdown(CSS_COMUM, unsafe_allow_html=True)
+    with st.container(horizontal=True, horizontal_alignment="right"):
+        novo = st.segmented_control("Tema", ["escuro", "claro"], default=pref, key="tema_painel",
+                                    label_visibility="collapsed",
+                                    format_func=lambda t: "🌙 Escuro" if t == "escuro" else "☀️ Claro")
     if novo and novo != pref:
         arq = _sim_ler()
         arq["tema"] = novo
@@ -1021,10 +1036,10 @@ def mostrar_problemas(problemas: dict, escolhidos: list, chave_ok: str = "") -> 
 
 def tela_simulador() -> None:
     from monitor.aeroportos import mesma_cidade
-    st.title("🧮 Simular viagem")
-    st.caption("O mesmo calendário de \"Calendário e roteiros\": **clique num voo para marcar** (fica azul) e "
-               "clique de novo para desmarcar. Embaixo aparecem as rotas na ordem, o valor total e se algum voo se "
-               "sobrepõe. O fundo colorido mostra onde você estaria. Nada aqui muda suas viagens nem os avisos.")
+    cabecalho("🧮 Simular viagem", "Monte um roteiro de teste e guarde: nada aqui muda suas viagens nem os avisos.",
+              "- **Clique num voo** para marcar (fica azul) e clique de novo para desmarcar.\n"
+              "- Embaixo: as rotas na ordem, o valor total e se algum voo se sobrepõe.\n"
+              "- O fundo colorido mostra onde você estaria. 💾 **Simulações salvas** guarda e reabre roteiros.")
     df = historico()
     if df.empty:
         sem_dados()
@@ -1069,13 +1084,12 @@ def tela_simulador() -> None:
     cs_h = custos(ns, cfg_h, precos_h) if ns else []
     hosp, sem_preco_h = total_hospedagem(cs_h)
 
-    c1, c2 = st.columns([4, 1])
+    c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
     with c1:
         meses = sorted({(d.year, d.month) for dias in op.values() for d in dias})
         meses_sel = filtro_meses(meses, "sim_meses")
     with c2:
-        st.write("")
-        if st.button("🗑️ Limpar seleção"):
+        if st.button("🗑️ Limpar seleção", use_container_width=True):
             _sim_carregar({})
             st.session_state["sim_limpa"] = False
             st.rerun()
@@ -1133,7 +1147,7 @@ def tela_simulador() -> None:
                        + calendario_html(a, m, op, list(op), cen, nomes, voos, rotas_lig, clicavel=True,
                                          problemas=problemas_sel,
                                          noites=noites_do_calendario(ns, cs_h, cfg_h) if ns else None,
-                                         somente=somente, tema=tema_atual())
+                                         somente=somente, tema=tema_atual(), agora=datetime.now(timezone.utc))
                        for a, m in meses_da_visao(meses_sel, somente))
     novos, noite = calendario_clicavel(html_cal, marcados, "sim_cal")
     if noite:
@@ -1236,26 +1250,80 @@ def _hora_voo(o) -> str:
     return f"{o.partida:%H:%M} → {o.chegada:%H:%M}" + (f" +{dias}" if dias else "")
 
 
-def _filtro_viagens(ids: list[str], nomes: dict) -> list[str]:
-    """Escolha das viagens no calendário. Viagens novas entram marcadas sozinhas."""
-    antes = st.session_state.get("cal_sel_ids")
-    if "cal_sel" in st.session_state:
-        novas = [i for i in ids if antes is not None and i not in antes]
-        st.session_state["cal_sel"] = [i for i in st.session_state["cal_sel"] if i in ids] + novas
-    else:
-        st.session_state["cal_sel"] = list(ids)
-    st.session_state["cal_sel_ids"] = list(ids)
-    n = len(st.session_state["cal_sel"])
-    with st.popover(f"🧭 Viagens ({n} de {len(ids)})", use_container_width=True):
+def _filtro_viagens(ids: list[str], lista: list[dict]) -> list[str]:
+    """Escolha das viagens no calendário, por grupo da viagem (Ida, Via Cabo Verde, Dentro da Europa, Volta).
+    Guarda as DESMARCADAS: viagens novas entram marcadas sozinhas. Combinações podem ser guardadas com nome."""
+    from collections import Counter
+
+    from monitor.planejador import CATEGORIAS, categoria_da_viagem
+    por_id = {v["id"]: v for v in lista}
+    curto = {i: f"{por_id[i]['origem']}→{por_id[i]['destino']}" for i in ids}
+    repetidos = Counter(curto.values())
+    for i in ids:  # o Streamlit guarda a escolha pelo rótulo: rótulos repetidos não podem existir
+        if repetidos[curto[i]] > 1:
+            try:
+                curto[i] += f" ({resumo_datas(por_id[i]['ida'])})"
+            except Exception:  # noqa: BLE001
+                curto[i] += f" · {i}"
+    grupos: dict[str, list[str]] = defaultdict(list)
+    for i in ids:
+        grupos[categoria_da_viagem(por_id[i]["origem"], por_id[i]["destino"])].append(i)
+    v = st.session_state.get("cal_filtro_v", 0)
+    so = st.session_state.pop("cal_so", None)
+    if so is not None:  # veio de outra aba ("ver no calendário"): mostra só estas viagens
+        st.session_state["cal_fora"] = set(ids) - set(so)
+        v = st.session_state["cal_filtro_v"] = v + 1
+    fora = set(st.session_state.get("cal_fora", set())) & set(ids)
+    for cat, membros in grupos.items():  # o clique mais recente nas pílulas já vale para a contagem
+        marcadas = st.session_state.get(f"cal_pills_{cat}_{v}")
+        if marcadas is not None:
+            fora = (fora - set(membros)) | (set(membros) - set(marcadas))
+    st.session_state["cal_fora"] = fora
+
+    def aplicar(novo_fora: set) -> None:
+        st.session_state["cal_fora"] = set(novo_fora)
+        st.session_state["cal_filtro_v"] = v + 1  # pílulas novas, já com a escolha aplicada
+        st.rerun()
+
+    sel = [i for i in ids if i not in fora]
+    with st.popover(f"🧭 Viagens ({len(sel)} de {len(ids)})", use_container_width=True):
         c1, c2 = st.columns(2)
         if c1.button("Marcar todas", key="cal_sel_todas", use_container_width=True):
-            st.session_state["cal_sel"] = list(ids)
-            st.rerun()
+            aplicar(set())
         if c2.button("Desmarcar todas", key="cal_sel_nenhuma", use_container_width=True):
-            st.session_state["cal_sel"] = []
+            aplicar(set(ids))
+        for cat in CATEGORIAS:
+            membros = grupos.get(cat)
+            if not membros:
+                continue
+            t, b1, b2 = st.columns([3, 1, 1], vertical_alignment="center")
+            t.markdown(f"**{cat}**")
+            if b1.button("todos", key=f"cal_cat_on_{cat}", type="tertiary"):
+                aplicar(fora - set(membros))
+            if b2.button("nenhum", key=f"cal_cat_off_{cat}", type="tertiary"):
+                aplicar(fora | set(membros))
+            st.pills(cat, membros, selection_mode="multi", default=[i for i in membros if i not in fora],
+                     format_func=lambda i: curto[i], key=f"cal_pills_{cat}_{v}", label_visibility="collapsed")
+        st.divider()
+        arquivo = _sim_ler()
+        salvos = arquivo.get("filtros") or {}
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        nome = c1.text_input("Guardar esta escolha como", placeholder="Ex.: Só Paris", key="cal_filtro_nome")
+        if c2.button("💾", key="cal_filtro_guardar", help="Guardar", disabled=not nome.strip(), use_container_width=True):
+            arquivo.setdefault("filtros", {})[nome.strip()] = sel
+            _sim_gravar(arquivo)
+            st.toast(f"Filtro guardado: {nome.strip()}", icon="💾")
             st.rerun()
-        return st.multiselect("Viagens no calendário", ids, key="cal_sel", format_func=lambda i: nomes.get(i, i),
-                              label_visibility="collapsed")
+        if salvos:
+            esc = st.selectbox("Filtros guardados", list(salvos), key="cal_filtro_esc")
+            c1, c2 = st.columns(2)
+            if c1.button("Aplicar", key="cal_filtro_aplicar", use_container_width=True):
+                aplicar(set(ids) - set(salvos[esc]))
+            if c2.button("Apagar", key="cal_filtro_apagar", use_container_width=True):
+                arquivo["filtros"].pop(esc, None)
+                _sim_gravar(arquivo)
+                st.rerun()
+    return sel
 
 
 def _estadias(ns: list, cs_h: list, cfg_h, escolhas_n: dict) -> None:
@@ -1355,6 +1423,31 @@ def _escalas_curtas(texto: str) -> str:
     return f"{len(partes)} escala{'s' if len(partes) > 1 else ''}: {fmt_conexoes('; '.join(partes))}"
 
 
+def _historico_do_trecho(o) -> None:
+    """Na janela do dia: o que o histórico diz desta busca (mesmo trecho e data). Só dados reais."""
+    df = historico()
+    if df.empty or not o.chave:
+        return
+    b = df[df["chave"] == o.chave]
+    if b.empty:
+        return
+    r = resumo_do_historico(list(zip(b["coleta"], b["preco"])), o.preco)
+    if not r.get("n"):
+        return
+    selo = f" · :green-badge[{r['selo']}]" if r.get("selo") else ""
+    st.caption(f"📉 menor já visto **{brl(r['minimo'])}** ({r['minimo_quando']:%d/%m}) · média dos últimos "
+               f"{r['dias_media']} dias {brl(r['media'])} · {r['n']} leituras desde {r['desde']:%d/%m}{selo}")
+    if r["n"] >= 6:
+        dia_a_dia = b.assign(dia=b["coleta"].dt.normalize()).groupby("dia", as_index=False)["preco"].min()
+        if len(dia_a_dia) >= 2:
+            grafico = alt.Chart(dia_a_dia).mark_line(point=True).encode(
+                x=alt.X("dia:T", title=None, axis=alt.Axis(format="%d/%m", labelAngle=0, tickCount="day")),
+                y=alt.Y("preco:Q", title=None, scale=alt.Scale(zero=False), axis=alt.Axis(format=",.0f", tickCount=3)),
+                tooltip=[alt.Tooltip("dia:T", title="Dia", format="%d/%m"),
+                         alt.Tooltip("preco:Q", title="Menor do dia (R$)", format=",.2f")]).properties(height=90)
+            st.altair_chart(grafico, use_container_width=True)
+
+
 @st.dialog("✈️ Voos do dia", width="large")
 def _janela_dia(dia: date, sel: list[str], op: dict, voos: dict, nomes: dict, marcados: list[str],
                 preferidos: dict) -> None:
@@ -1372,12 +1465,19 @@ def _janela_dia(dia: date, sel: list[str], op: dict, voos: dict, nomes: dict, ma
         nome = nomes.get(r, r)
         st.markdown(f"**{trecho}**" + ("" if nome.replace(" ", "") == trecho else f" · {nome}")
                     + f" · {len(lista_o)} voo{'s' if len(lista_o) > 1 else ''}")
+        _historico_do_trecho(op[r][dia])
+        if st.button("📈 Ver o gráfico deste trecho", key=f"dia_gr_{r}", type="tertiary"):
+            ir_para_grafico(r)
         for i, o in enumerate(lista_o):
             este = no_rot and ((o.partida is not None and o.partida.isoformat() == escolhido)
                                or (not escolhido and i == 0))
             c1, c2 = st.columns([5, 2], vertical_alignment="center")
+            h = horas_desde(o.coleta, datetime.now(timezone.utc))
             c1.markdown(f"{'✈️ ' if este else ''}<span class='rs'>**{brl(o.preco)}**</span> · {_hora_voo(o)} · "
-                        f"{_escalas_curtas(o.escalas)} · {NOMES_FONTES.get(o.fonte, o.fonte)}", unsafe_allow_html=True)
+                        f"{_escalas_curtas(o.escalas)}" + (f" · {o.companhia}" if o.companhia else "")
+                        + f" · {NOMES_FONTES.get(o.fonte, o.fonte)}"
+                        + (f" · <span style='opacity:.7'>buscado {ha_quanto(h)}</span>" if h is not None else ""),
+                        unsafe_allow_html=True)
             rotulo_b = "Remover" if este else ("Trocar para este" if no_rot else "➕ Adicionar")
             if c2.button(rotulo_b, key=f"dia_{x}_{i}", use_container_width=True, type="tertiary" if este else "secondary"):
                 marc = list(st.session_state.get("cal_marcados", []))
@@ -1480,10 +1580,8 @@ def tela_calendario() -> None:
     from monitor.hospedagem import custos, noites, total_hospedagem, total_roteiro, voos_por_pessoa
     from monitor.roteiro import combinar
     st.markdown(CSS_CALENDARIO, unsafe_allow_html=True)
-    c_tit, c_ajuda = st.columns([6, 1], vertical_alignment="bottom")
-    c_tit.title("📅 Calendário e roteiros")
-    with c_ajuda.popover("❓ Como usar", use_container_width=True):
-        st.markdown(AJUDA_CALENDARIO)
+    cabecalho("📅 Calendário e roteiros", "Todas as passagens por dia, o planejador de viagem e o seu roteiro com o total.",
+              AJUDA_CALENDARIO)
     df = historico()
     if df.empty:
         sem_dados()
@@ -1572,6 +1670,7 @@ def tela_calendario() -> None:
     ns = noites(com_hora, cfg_h, escolhas_n) if (cfg_h and com_hora) else []
     cs_h = custos(ns, cfg_h, precos_h) if ns else []
     hosp, sem_preco_h = total_hospedagem(cs_h)
+    marcas_noite = resumo_das_noites(ns, cs_h, cfg_h) if ns else None
     alterado = sorted(marcados) != sorted(sugeridos) or bool(escolhas_n)
     estado = {"marcados": marcados, "voos": {e[0]: e[4].partida.isoformat() for e in escolhidos if e[4].partida},
               "noites": escolhas_n} if alterado else {}
@@ -1589,7 +1688,7 @@ def tela_calendario() -> None:
     with barra:
         f1, f2, f3, f4 = st.columns([2, 3.2, 2.6, 1.4], vertical_alignment="bottom")
         with f1:
-            sel = _filtro_viagens(ids, nomes)
+            sel = _filtro_viagens(ids, lista)
         meses = sorted({(d.year, d.month) for r in sel for d in op[r]} |
                        ({(o.partida.year, o.partida.month) for o in cen_ed.trechos} if cen_ed else set()))
         with f2:
@@ -1628,7 +1727,8 @@ def tela_calendario() -> None:
                                + calendario_html(a, m, op, ids if somente else sel, cen_ed, nomes, voos, rotas_lig,
                                                  clicavel=True, problemas=problemas, somente=somente, modo=modo,
                                                  max_por_dia=3 if modo == "detalhado" else None, faixas=faixas,
-                                                 tema=tema_atual())
+                                                 tema=tema_atual(), agora=datetime.now(timezone.utc),
+                                                 noites_resumo=marcas_noite)
                                for a, m in meses_da_visao(meses_sel, somente))
             novos, _ = calendario_clicavel(html_cal, marcados, "cal_clicavel")
             novos_marcados(novos)
@@ -1644,12 +1744,24 @@ def tela_calendario() -> None:
             rota = {(x.split("|")[0], date.fromisoformat(x.split("|")[1])) for x in marcados}
             html_rota = "".join(f"<h4>{MESES[m - 1].capitalize()} de {a}</h4>"
                                 + calendario_html(a, m, op, ids, cen_ed, nomes, voos, rotas_lig, clicavel=True,
-                                                  problemas=problemas, somente=rota, noites_editaveis=False,
-                                                  noites=noites_do_calendario(ns, cs_h, cfg_h) if ns else None,
-                                                  tema=tema_atual())
+                                                  problemas=problemas, somente=rota, tema=tema_atual(),
+                                                  agora=datetime.now(timezone.utc), noites_resumo=marcas_noite)
                                 for a, m in meses_da_visao([], rota))
             novos, _ = calendario_clicavel(html_rota, marcados, "cal_rota")
             novos_marcados(novos)
+            if cfg_h and ns:
+                st.subheader("🏨 Calendário de hospedagem",
+                             help="Onde você dorme em cada noite da rota, com o preço e o link. Troque na lista da "
+                                  "noite: o total, o Meu roteiro e os outros calendários acompanham. Noites seguidas "
+                                  "no mesmo lugar viram uma reserva só.")
+                html_h = "".join(f"<h4>{MESES[m - 1].capitalize()} de {a}</h4>"
+                                 + calendario_html(a, m, op, [], cen_ed, nomes, voos, rotas_lig, clicavel=True,
+                                                   noites=noites_do_calendario(ns, cs_h, cfg_h), tema=tema_atual())
+                                 for a, m in meses_da_visao([], rota))
+                _, noite = calendario_clicavel(html_h, marcados, "cal_hosp")
+                if noite:
+                    st.session_state["cal_noites"] = trocar_noite(escolhas_n, noite, ns)
+                    st.rerun()
 
     # ---- Meu roteiro
     with col_rot, st.container(key="meu_roteiro", border=True):
@@ -1659,8 +1771,10 @@ def tela_calendario() -> None:
         for x, _r, d, _l, o in escolhidos:
             t, b = st.columns([5, 1], vertical_alignment="center", gap="small")
             marca = {"sobrepoe": "❌ ", "ligacao": "⚠️ "}.get((problemas.get((o.rota_id, d)) or ("",))[0], "")
+            h = horas_desde(o.coleta, datetime.now(timezone.utc))
+            idade = f" · <span style='opacity:{.55 if h and h > 24 else .8}'>buscado {ha_quanto(h)}</span>" if h is not None else ""
             t.markdown(f"{marca}**{d:%d/%m}** · {o.origem}→{o.destino} · <span class='rs'>**{brl(o.preco)}**</span>"
-                       f"<br><small>{_hora_voo(o)}</small>", unsafe_allow_html=True)
+                       f"<br><small>{_hora_voo(o)}{idade}</small>", unsafe_allow_html=True)
             if b.button("", icon=":material/close:", key=f"cal_tirar_{x}", help="Tirar do roteiro", type="tertiary"):
                 st.session_state["cal_marcados"] = [m for m in marcados if m != x]
                 st.rerun()
@@ -1682,7 +1796,15 @@ def tela_calendario() -> None:
                       help="Passagens: o preço buscado é por pessoa (para 2, multiplicado por 2; se restar só 1 lugar "
                            "naquele preço, o 2º pode sair mais caro). Hospedagem: a opção mais barata dos seus links, "
                            f"cobrada pelas {hospedes} pessoas e dividida por pessoa.")
-            st.caption(f"✈️ Voos {brl(tot['voos'])}" + (f" + 🏠 Hospedagem {brl(tot['hospedagem'])}" if cfg_h else ""))
+            if not cfg_h:
+                hosp_txt = ""
+            elif sem_preco_h and not hosp:
+                hosp_txt = " + 🏠 Hospedagem: a buscar"
+            elif sem_preco_h:
+                hosp_txt = f" + 🏠 Hospedagem {brl(tot['hospedagem'])} + {sem_preco_h} a buscar"
+            else:
+                hosp_txt = f" + 🏠 Hospedagem {brl(tot['hospedagem'])}"
+            st.caption(f"✈️ Voos {brl(tot['voos'])}{hosp_txt}")
             if cfg_h and cs_h:
                 buscar_hospedagem_faltando(sem_preco_h, cs_h, cfg_h, precos_h)
 
@@ -1733,14 +1855,20 @@ def campo_intervalo(chave: str, min_h: float, max_h: float | None) -> tuple[floa
 
 
 def tela_historico() -> None:
-    st.title("📈 Preços ao longo do tempo")
+    cabecalho("📈 Preços ao longo do tempo", "Como o preço de cada viagem e data mudou a cada coleta do monitor.",
+              "- Escolha a viagem e as datas; o gráfico mostra cada leitura por fonte.\n"
+              "- A linha tracejada é o seu preço de aviso.\n"
+              "- Embaixo, todas as datas da viagem com o menor preço de cada uma.")
     df = historico()
     if df.empty:
         sem_dados()
         return
     nomes = nomes_por_id()
     ids = sorted(df["rota_id"].unique(), key=lambda i: nomes.get(i, i))
-    sel = st.selectbox("Viagem", ids, format_func=lambda i: nomes.get(i, i))
+    pedido = st.session_state.pop("hist_viagem", None)
+    if pedido in ids:  # veio de outra aba ("ver gráfico")
+        st.session_state["hist_sel"] = pedido
+    sel = st.selectbox("Viagem", ids, format_func=lambda i: nomes.get(i, i), key="hist_sel")
     d = df[df["rota_id"] == sel].copy()
     d["busca"] = d.apply(descricao_busca, axis=1)
 
@@ -1790,8 +1918,9 @@ def tela_historico() -> None:
 
 
 def tela_analise() -> None:
-    st.title("🗓️ Melhor dia e horário")
-    st.caption("Em que dia da semana e em que horário o monitor costuma achar preços mais baixos que o normal.")
+    cabecalho("🗓️ Melhor dia e horário", "Em que dia da semana e horário o monitor costuma achar preços mais baixos que o normal.",
+              "- Compara cada leitura com a média daquela mesma busca.\n"
+              "- Precisa de algumas semanas de coletas para ficar confiável.")
     df = historico()
     if df.empty:
         sem_dados()
@@ -1848,7 +1977,8 @@ def tela_analise() -> None:
 
 
 def tela_buscas() -> None:
-    st.title("🔎 Histórico de buscas")
+    cabecalho("🔎 Histórico de buscas", "Todas as leituras de preço guardadas, com filtros e download da planilha.",
+              "- Filtre por viagem, fonte e período.\n- Use o download para abrir no Excel/Numbers.")
     df = historico()
     if df.empty:
         sem_dados()
@@ -1907,8 +2037,9 @@ def alternar_fonte(fonte: str, chave: str) -> None:
 
 
 def tela_parar() -> None:
-    st.title("⏸️ Pausar e parar buscas")
-    st.caption("As mudanças valem a partir da próxima rodada do monitor, depois de publicar (tela Salvar e publicar).")
+    cabecalho("⏸️ Pausar e parar", "Ligar e desligar viagens e fontes, e interromper uma busca em andamento no GitHub.",
+              "- As mudanças valem a partir da próxima rodada do monitor, depois de publicar.\n"
+              "- **Parar agora** cancela a execução que está rodando no GitHub.")
     lista = viagens()
 
     st.subheader("Viagens")
@@ -1977,8 +2108,9 @@ def saldo_google() -> dict | None:
 
 
 def tela_testar() -> None:
-    st.title("🧪 Testar uma viagem")
-    st.caption("Faz uma busca de verdade agora e mostra o resultado. Não manda aviso e não grava no histórico.")
+    cabecalho("🧪 Testar uma viagem", "Faz uma busca de verdade agora e mostra o resultado (não avisa e não grava no histórico).",
+              "- Escolha a viagem e as fontes; o Google Flights gasta cota (o saldo aparece antes).\n"
+              "- O resultado aparece embaixo, ao terminar.")
     lista = viagens()
     if not lista:
         st.info("Cadastre uma viagem primeiro.")
@@ -2265,17 +2397,16 @@ def _gravar_env(nome: str, valor: str) -> None:
 
 def tela_avisos() -> None:
     from monitor.notificacao import conversas_do_bot
-    st.title("📣 Onde chegam os avisos")
-    st.caption("Os avisos e o resumo diário vão para todas as conversas marcadas aqui: seu privado e grupos.")
+    cabecalho("📣 Onde chegam os avisos", "Os avisos e o resumo diário vão para todas as conversas marcadas aqui.",
+              "- **Para incluir um grupo:** adicione o bot ao grupo no Telegram, mande qualquer mensagem lá e clique em "
+              "**Procurar conversas do bot** (o Telegram só mostra as últimas ~24h).\n"
+              "- Marque as conversas e salve; o teste manda uma mensagem para conferir.")
     env = _env()
     token, atuais = env.get("TELEGRAM_BOT_TOKEN"), [c.strip() for c in (env.get("TELEGRAM_CHAT_ID") or "").split(",") if c.strip()]
     if not token:
         st.error("Falta o TELEGRAM_BOT_TOKEN no .env.")
         return
-    st.markdown("**Para incluir um grupo:** no Telegram, adicione o bot ao grupo e mande qualquer mensagem lá. "
-                "Depois clique em **Procurar conversas do bot** (o Telegram só mostra o que aconteceu nas "
-                "últimas ~24h).")
-    if st.button("🔎 Procurar conversas do bot") or "conversas" not in st.session_state:
+    if st.button("🔎 Procurar conversas do bot"):  # só com clique: abrir a página não consulta o Telegram
         try:
             st.session_state["conversas"] = conversas_do_bot(token)
         except Exception as e:  # noqa: BLE001
@@ -2313,8 +2444,10 @@ def tela_avisos() -> None:
 
 
 def tela_publicar() -> None:
-    st.title("☁️ Salvar e publicar")
-    st.success("Tudo o que você muda no painel já fica **salvo no Mac** na hora.")
+    cabecalho("☁️ Salvar e publicar", "Tudo o que você muda fica salvo no Mac na hora; publicar envia ao GitHub.",
+              "- **☁️ Publicar** criptografa as viagens e envia ao GitHub (o monitor só vê depois disso).\n"
+              "- **⬇️ Baixar** traz os preços novos (o painel também faz isso sozinho).\n"
+              "- **Buscar agora** pede uma busca no GitHub fora do horário.")
     if not (RAIZ / ".git").exists():
         st.info("O projeto ainda não está ligado ao GitHub.")
         return
@@ -2390,11 +2523,11 @@ st.set_page_config(page_title="Monitor de Passagens", page_icon="✈️", layout
 def tela_hospedagens() -> None:
     from monitor.hospedagem import ConfigHosp, Grupo, gravar_config, ler_precos, link_limpo, quarto
     from monitor.viagens import criar_id
-    st.title("🏠 Hospedagens")
-    st.caption("Onde você dorme em cada cidade. O programa sugere a hospedagem de cada noite pela cidade onde você "
-               "chegou, busca no Airbnb e no Booking o preço dos seus links **para as datas exatas de cada roteiro** e soma com os "
-               "voos. No calendário (🌙) você troca noite por noite. Cidades sem cadastro ficam **sem hospedagem** "
-               "(ex.: Tampa e Nova York: volta para o aeroporto).")
+    cabecalho("🏠 Hospedagens", "Onde você dorme em cada cidade e os links de Airbnb/Booking que o monitor consulta.",
+              "- O painel sugere a hospedagem de cada noite pela **cidade onde você chegou**.\n"
+              "- Busca no Airbnb e no Booking o preço dos seus links **para as datas exatas de cada roteiro** e soma com os voos.\n"
+              "- No calendário (🏨 Estadias, em Meu roteiro) você troca onde dorme.\n"
+              "- Cidades sem cadastro ficam **sem hospedagem** (ex.: volta para o aeroporto).")
     cfg, _ = hospedagem_atual()
     cfg = cfg or ConfigHosp()
     todos_a = aeroportos()
@@ -2410,10 +2543,9 @@ def tela_hospedagens() -> None:
                               format_func=rotulo, help="Chegando por estes aeroportos, as noites ficam como casa (R$ 0).")
     for i, g in enumerate(grupos):
         with st.container(border=True):
-            c1, c2 = st.columns([3, 1])
+            c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
             g["nome"] = c1.text_input("Lugar", g["nome"], key=f"hosp_nome_{i}", placeholder="Ex.: Lisboa/Almada")
-            c2.write("")
-            if c2.button("🗑️ Remover", key=f"hosp_del_{i}"):
+            if c2.button("🗑️ Remover", key=f"hosp_del_{i}", use_container_width=True):
                 grupos.pop(i)
                 st.rerun()
             g["aeroportos"] = st.multiselect(
@@ -2431,10 +2563,16 @@ def tela_hospedagens() -> None:
     if c1.button("➕ Novo lugar"):
         grupos.append({"id": "", "nome": "", "aeroportos": [], "links": ""})
         st.rerun()
-    if c2.button("💾 Salvar", type="primary"):
+    # lugar sem nome: antes sumia ao salvar, levando aeroportos e links junto
+    sem_nome = [i + 1 for i, g in enumerate(grupos) if not g["nome"].strip() and (g["aeroportos"] or g["links"].strip())]
+    if sem_nome:
+        st.warning("Dê um nome ao(s) lugar(es) " + ", ".join(f"nº {n}" for n in sem_nome)
+                   + " antes de salvar (eles têm aeroportos ou links).")
+    if c2.button("💾 Salvar", type="primary", disabled=bool(sem_nome),
+                 help="Todos os lugares com aeroportos ou links precisam de nome." if sem_nome else None):
         novos, ids = [], set()
         for g in grupos:
-            if not g["nome"].strip():
+            if not g["nome"].strip():  # só sobram linhas totalmente em branco
                 continue
             gid = g["id"] or criar_id(g["nome"], ids)
             ids.add(gid)
@@ -2479,12 +2617,82 @@ def fechar_painel() -> None:
     threading.Timer(1.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
 
 
+# ----------------------------------------------------------------- peças comuns a todas as abas
+def cabecalho(titulo: str, descricao: str, ajuda: str | None = None) -> None:
+    """Cabeçalho padrão: título, uma linha de descrição e "❓ Como usar"."""
+    c1, c2 = st.columns([6, 1], vertical_alignment="bottom")
+    c1.title(titulo)
+    if ajuda:
+        with c2.popover("❓ Como usar", use_container_width=True):
+            st.markdown(ajuda)
+    st.caption(descricao)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _execucoes_recentes() -> list[dict]:
+    return execucoes(5)
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _saldo_google_cache() -> dict | None:
+    return saldo_google()
+
+
+def _nao_publicadas() -> int:
+    if not (RAIZ / ".git").exists() or os.getenv("MONITOR_DADOS"):
+        return 0
+    ok, n = _cmd("git", "rev-list", "--count", "--no-merges", "origin/main..HEAD")
+    return len(_pendentes()) + (int(n) if ok and n.strip().isdigit() else 0)
+
+
+def barra_status() -> None:
+    """Na lateral, igual em todas as abas: última coleta, próxima rodada, saldo do Google, não publicadas."""
+    agora = datetime.now(timezone.utc)
+    linhas = []
+    try:
+        ult = datetime.fromisoformat(json.loads((DADOS / "ultima_execucao.json").read_text(encoding="utf-8"))["data_hora_utc"])
+        linhas.append(f"🕐 Última coleta: **{ult.astimezone(ZoneInfo(FUSO)):%d/%m %H:%M}** ({ha_quanto(horas_desde(ult, agora))})")
+    except (OSError, ValueError, KeyError):
+        linhas.append("🕐 Última coleta: —")
+    if not os.getenv("MONITOR_DADOS"):
+        runs = _execucoes_recentes()
+        if any(r["status"] != "completed" for r in runs):
+            linhas.append("🔄 Próxima rodada: **rodando agora**")
+        elif runs:
+            inicio = max(datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00")) for r in runs)
+            proxima = inicio + timedelta(hours=2)
+            linhas.append(f"⏭️ Próxima rodada: **~{proxima.astimezone(ZoneInfo(FUSO)):%H:%M}**"
+                          + (" (atrasada)" if proxima < agora else ""))
+        s = _saldo_google_cache()
+        if s:
+            linhas.append(f"🔎 Google Flights: **{s['cota'] - s['usados']} de {s['cota']}** buscas no mês")
+    st.caption("  \n".join(linhas))
+    n = _nao_publicadas()
+    if n:
+        st.warning(f"{n} mudança(s) não publicada(s): o GitHub ainda não as vê.")
+        if st.button("☁️ Publicar agora", key="status_publicar", use_container_width=True):
+            with st.spinner("Publicando…"):
+                limpar_auxiliares()
+                ok, msg = publicar()
+            (st.success if ok else st.error)(msg if ok else "Não consegui publicar. Mostre isto ao Claude:\n\n" + msg)
+
+
+def ir_para_grafico(rota_id: str) -> None:
+    """Abre "Preços ao longo do tempo" já nesta viagem."""
+    st.session_state["hist_viagem"] = rota_id
+    st.switch_page(PAGINAS["historico"])
+
+
+def ir_para_calendario(ids: list[str]) -> None:
+    """Abre o calendário mostrando só estas viagens (o filtro 🧭 Viagens volta a mostrar todas)."""
+    st.session_state["cal_so"] = list(ids)
+    st.switch_page(PAGINAS["calendario"])
+
+
 with st.sidebar:
     st.caption("Monitor de Passagens · as mudanças ficam salvas no Mac na hora.")
+    barra_status()
     aviso_sincronia()
-    if (RAIZ / ".git").exists() and _pendentes():
-        st.warning("Há mudanças não publicadas.")
-        st.page_link(PAGINAS["publicar"], label="Publicar agora", icon="☁️")
     if st.button("⏻ Fechar painel", help="Desliga o painel. Para abrir de novo, use o atalho \"Abrir painel\"."):
         fechar_painel()
         st.success("Painel fechado. Pode fechar esta aba do navegador.")
@@ -2492,4 +2700,8 @@ with st.sidebar:
     if os.getenv("MONITOR_DADOS"):
         st.caption(f"Dados lidos de: {DADOS}")
 escolher_tema()
-st.navigation(list(PAGINAS.values())).run()
+st.navigation({
+    "Planejar": [PAGINAS["viagens"], PAGINAS["calendario"], PAGINAS["simulador"], PAGINAS["hospedagens"]],
+    "Acompanhar preços": [PAGINAS["historico"], PAGINAS["analise"], PAGINAS["buscas"]],
+    "Configurar": [PAGINAS["parar"], PAGINAS["avisos"], PAGINAS["testar"], PAGINAS["publicar"]],
+}).run()

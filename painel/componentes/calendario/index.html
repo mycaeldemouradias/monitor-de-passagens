@@ -23,6 +23,16 @@
     document.querySelectorAll("[data-id]").forEach(el => el.classList.toggle("sel", selecionados.has(el.dataset.id)));
   }
   // mede o conteúdo (e não a janela): medir a janela fazia a altura crescer sem parar
+  // "Todos os voos": em telas estreitas, diminui a letra só o necessário para o nome do trecho caber
+  function ajustarFonte() {
+    const raiz = document.getElementById("raiz");
+    const nomes = [...document.querySelectorAll(".chip.mini .tr")];
+    if (!nomes.length) return;
+    const corta = () => nomes.some(e => e.scrollWidth > e.clientWidth + 1);
+    let fs = 10;
+    raiz.style.setProperty("--mini", fs + "px");
+    while (corta() && fs > 7.5) { fs -= 0.5; raiz.style.setProperty("--mini", fs + "px"); }
+  }
   let ultimaAltura = 0;
   function altura() {
     const h = Math.ceil(document.getElementById("raiz").getBoundingClientRect().height) + 8;
@@ -57,9 +67,10 @@
         voos: Array.from(selecionados), noite: { data: el.dataset.noite, tipo: el.value, t: Date.now() } },
         dataType: "json" });
     });
+    ajustarFonte();
     altura();
   });
-  window.addEventListener("resize", () => { ultimaAltura = 0; altura(); });
+  window.addEventListener("resize", () => { ultimaAltura = 0; ajustarFonte(); altura(); });
   enviar("streamlit:componentReady", { apiVersion: 1 });
 </script>
 </body>

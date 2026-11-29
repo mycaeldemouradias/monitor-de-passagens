@@ -80,6 +80,45 @@ def escalas_curtas(texto: str) -> str:
     return "direto" if n == 0 else f"{n} escala{'s' if n > 1 else ''}"
 
 
+def ha_quanto(horas: float) -> str:
+    """Idade de um preço: "há 20 min", "há 3 h", "há 2 dias"."""
+    if horas < 1:
+        return f"há {max(int(horas * 60), 1)} min"
+    if horas < 48:
+        return f"há {int(horas)} h"
+    return f"há {int(horas // 24)} dias"
+
+
+def horas_desde(coleta, agora: datetime) -> float | None:
+    if coleta is None:
+        return None
+    if coleta.tzinfo is None and agora.tzinfo is not None:
+        agora = agora.replace(tzinfo=None)
+    elif coleta.tzinfo is not None and agora.tzinfo is None:
+        coleta = coleta.replace(tzinfo=None)
+    return max((agora - coleta).total_seconds() / 3600, 0.0)
+
+
+def resumo_do_historico(leituras: list[tuple[datetime, float]], atual: float, dias_media: int = 7) -> dict:
+    """Do histórico de UMA busca (mesmo trecho e data): menor já visto, média recente, nº de leituras e o selo
+    ("menor já visto" ou "↓ X% vs. média"). Sem selo com menos de 3 leituras."""
+    if not leituras:
+        return {"n": 0}
+    leituras = sorted(leituras)
+    minimo_quando, minimo = min(leituras, key=lambda x: x[1])
+    limite = leituras[-1][0] - timedelta(days=dias_media)
+    recentes = [p for q, p in leituras if q >= limite]
+    media = sum(recentes) / len(recentes)
+    selo = ""
+    if len(leituras) >= 3:
+        if atual <= minimo + 0.005:
+            selo = "menor já visto"
+        elif atual < media * 0.95:
+            selo = f"↓ {round((1 - atual / media) * 100)}% vs. média"
+    return {"n": len(leituras), "desde": leituras[0][0], "minimo": minimo, "minimo_quando": minimo_quando,
+            "media": media, "dias_media": dias_media, "selo": selo}
+
+
 def locais_do_roteiro(cen) -> tuple[dict, list[str]]:
     """({dia: onde a pessoa está}, cidades na ordem da viagem). Vazio sem roteiro."""
     local: dict[date, str] = {}
@@ -132,7 +171,7 @@ def calendario_html(ano: int, mes: int, op: dict, sel: list[str], cen: Cenario |
                     problemas: dict | None = None, noites: dict | None = None,
                     adultos: dict | None = None, somente: set | None = None, noites_editaveis: bool = True,
                     modo: str = "detalhado", max_por_dia: int | None = None, faixas: list | None = None,
-                    tema: str = "claro") -> str:
+                    tema: str = "claro", agora: datetime | None = None, noites_resumo: dict | None = None) -> str:
     """`somente`: {(viagem, data)} — "visão limpa", mostra só esses voos (ex.: os do roteiro escolhido)."""
     import calendar
     import html
@@ -168,7 +207,9 @@ def calendario_html(ano: int, mes: int, op: dict, sel: list[str], cen: Cenario |
                                      and (somente is None or (r, dia) in somente)]
             if modo == "mapa":
                 if chips:
-                    cel.append(_celula_mapa(dia, chips, no_roteiro, faixas or [], escuro))
+                    cel.append(_celula_mapa(dia, chips, no_roteiro, faixas or [], escuro, agora))
+                if not fora and noites_resumo and dia in noites_resumo:
+                    cel.append(_marca_noite(*noites_resumo[dia]))
                 if not fora and noites and dia in noites:
                     cel.append(_faixa_noite(dia, noites[dia], clicavel and noites_editaveis))
                 linhas.append(f'<td class="{"fora" if fora else ""}"{estilo}>{"".join(cel)}</td>')
@@ -202,6 +243,11 @@ def calendario_html(ano: int, mes: int, op: dict, sel: list[str], cen: Cenario |
                     classes += " conflito"
                     icone = "⚠️ " + icone
                     titulo += " · ⚠️ o mais barato " + aviso
+                h_idade = horas_desde(o.coleta, agora) if agora else None
+                if h_idade is not None:  # painel: idade do preço; mais de 24 h fica esmaecido
+                    titulo += f" · buscado {ha_quanto(h_idade)}"
+                    if h_idade > 24:
+                        classes += " velho"
                 hora = ""
                 if o.partida and o.chegada:
                     dias = (o.chegada.date() - o.partida.date()).days
@@ -245,6 +291,8 @@ def calendario_html(ano: int, mes: int, op: dict, sel: list[str], cen: Cenario |
                            f'<b>{html.escape(brl(o.preco))}</b>{hora}</div>')
             if escondidos:
                 cel.append(f'<div class="mais" data-dia="{dia.isoformat()}">+{escondidos} voo{"s" if escondidos > 1 else ""}</div>')
+            if not fora and noites_resumo and dia in noites_resumo:
+                cel.append(_marca_noite(*noites_resumo[dia]))
             if not fora and noites and dia in noites:
                 cel.append(_faixa_noite(dia, noites[dia], clicavel and noites_editaveis))
             linhas.append(f'<td class="{"fora" if fora else ""}"{estilo}>{"".join(cel)}</td>')
@@ -266,7 +314,13 @@ def calendario_html(ano: int, mes: int, op: dict, sel: list[str], cen: Cenario |
     .cal .chip.foraregra{background:#f59e0b !important;color:#111827 !important;border:none !important}
     .cal .num[data-dia]{cursor:pointer;display:inline-block;padding:0 4px;border-radius:4px}
     .cal .num[data-dia]:hover{background:#1d4ed8;color:#fff}
-    .cal .chip.mini{display:flex;justify-content:space-between;gap:3px;padding:1px 3px;margin:1px 0;font-size:10px;
+    .cal .velho{opacity:.45}
+    .cal .nr{font-size:10px;margin-top:3px;padding:1px 4px;border-radius:4px;border-left:3px solid #9ca3af;
+      background:rgba(156,163,175,.15);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .cal .nr.ok{border-left-color:#22c55e}
+    .cal .nr.busca{border-left-color:#f59e0b}
+    .cal .nr.aviso{border-left-color:#f97316}
+    .cal .chip.mini{display:flex;justify-content:space-between;gap:3px;padding:1px 3px;margin:1px 0;font-size:var(--mini,10px);
       line-height:1.4;white-space:nowrap;overflow:hidden}
     .cal .chip.mini .tr{overflow:hidden;text-overflow:ellipsis;letter-spacing:-.2px}
     .cal .mapa{border-radius:8px;padding:6px 6px 5px;cursor:pointer;color:#111827;line-height:1.3}
@@ -308,7 +362,8 @@ CSS_ESCURO = """<style>
     </style>"""
 
 
-def _celula_mapa(dia: date, chips: list, no_roteiro: set, faixas: list, escuro: bool = False) -> str:
+def _celula_mapa(dia: date, chips: list, no_roteiro: set, faixas: list, escuro: bool = False,
+                 agora: datetime | None = None) -> str:
     """Mapa de preços: só o menor preço do dia e a rota, com a cor da faixa. Clicar abre os voos do dia."""
     import html
     o = min(chips, key=lambda o: o.preco)
@@ -316,9 +371,17 @@ def _celula_mapa(dia: date, chips: list, no_roteiro: set, faixas: list, escuro: 
     no_rot = [c for c in chips if (c.rota_id, dia) in no_roteiro]
     extra = f'<div class="rt">✈️ no roteiro: {html.escape(no_rot[0].origem)}→{html.escape(no_rot[0].destino)}</div>' if no_rot else ""
     outros = f"+{len(chips) - 1} trecho{'s' if len(chips) > 2 else ''}" if len(chips) > 1 else "1 trecho"
-    return (f'<div class="mapa" data-dia="{dia.isoformat()}" style="background:{cor}" title="Ver todos os voos do dia">'
+    h = horas_desde(o.coleta, agora) if agora else None
+    velho = " velho" if h is not None and h > 24 else ""
+    titulo = "Ver todos os voos do dia" + (f" · menor preço buscado {ha_quanto(h)}" if h is not None else "")
+    return (f'<div class="mapa{velho}" data-dia="{dia.isoformat()}" style="background:{cor}" title="{titulo}">'
             f'<div class="p">{html.escape(brl(o.preco))}</div><div class="t">{html.escape(o.origem)}→{html.escape(o.destino)}</div>'
             f'<div class="q">{outros}</div>{extra}</div>')
+
+
+def _marca_noite(texto: str, classe: str) -> str:
+    import html
+    return f'<div class="nr {classe}" title="{html.escape(texto)}">{html.escape(texto)}</div>'
 
 
 def _faixa_noite(dia: date, n: dict, editavel: bool) -> str:
@@ -332,6 +395,36 @@ def _faixa_noite(dia: date, n: dict, editavel: bool) -> str:
         rotulo = f'<select data-noite="{dia.isoformat()}">{opts}</select>'
     classe = "noite paga" if n["tipo"].startswith("g:") else "noite"
     return f'<div class="{classe}">🌙 {rotulo}<span class="nt">{n.get("texto", "")}</span></div>'
+
+
+def resumo_das_noites(ns: list, cs: list, cfg) -> dict:
+    """{dia: (texto curto, classe)} da hospedagem de cada noite, para marcar no calendário de viagem.
+    classe: ok (com preço) · busca (a buscar) · aviso (sem hospedagem / nenhum link serve) · neutro."""
+    nomes = dict(cfg.opcoes())
+    por_dia: dict = {}
+    for c in cs:
+        d = c.reserva.entrada
+        while d < c.reserva.saida:
+            por_dia[d] = c
+            d += timedelta(days=1)
+    saida = {}
+    for n in ns:
+        if n.tipo == "aviao":
+            saida[n.data] = ("✈️ noite no avião", "neutro")
+        elif n.tipo == "casa":
+            saida[n.data] = ("👪 casa de família", "neutro")
+        elif n.tipo == "sem":
+            saida[n.data] = ("🧳 sem hospedagem", "aviso")
+        else:
+            nome = nomes.get(n.tipo, n.tipo).replace("🏠 ", "")
+            c = por_dia.get(n.data)
+            if c and c.total is not None:
+                saida[n.data] = (f"🏨 {nome} · {brl(c.total)}" if n.data == c.reserva.entrada else f"🏨 {nome}", "ok")
+            elif c and c.situacao == "indisponivel":
+                saida[n.data] = (f"⚠️ {nome}: nenhum link serve", "aviso")
+            else:
+                saida[n.data] = (f"🏨 {nome} · a buscar", "busca")
+    return saida
 
 
 def noites_do_calendario(ns: list, cs: list, cfg) -> dict:

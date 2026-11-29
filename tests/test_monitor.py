@@ -1067,3 +1067,65 @@ def test_lugares_por_pais_cidade_e_aeroporto():
     assert L[pt] == {"LIS", "OPO"}
     assert any(k.startswith("🏙️") and L[k] == {"CDG", "ORY"} for k in L)   # Paris: os dois aeroportos
     assert any(k.startswith("✈️ REC") for k in L)
+
+
+def test_categoria_da_viagem_para_o_filtro():
+    from monitor.planejador import CATEGORIAS, categoria_da_viagem
+
+    ida, cabo, europa, volta, outros = CATEGORIAS
+    assert categoria_da_viagem("REC", "LIS") == ida and categoria_da_viagem("REC", "MIA") == ida
+    assert categoria_da_viagem("REC", "SID") == cabo and categoria_da_viagem("LIS", "RAI") == cabo
+    assert categoria_da_viagem("OPO", "ORY") == europa and categoria_da_viagem("BVA", "LIS") == europa
+    assert categoria_da_viagem("OPO", "GIG") == volta
+    assert categoria_da_viagem("MIA", "MCO") == outros
+
+
+def test_idade_e_resumo_do_historico_de_uma_busca():
+    from monitor.calendario import ha_quanto, horas_desde, resumo_do_historico
+
+    assert ha_quanto(0.2) == "há 12 min" and ha_quanto(3.4) == "há 3 h" and ha_quanto(72) == "há 3 dias"
+    agora = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)
+    assert horas_desde(datetime(2026, 11, 28, 9, tzinfo=timezone.utc), agora) == 3
+    assert horas_desde(None, agora) is None
+
+    t0 = datetime(2026, 11, 20, 8)
+    leituras = [(t0 + timedelta(days=i), p) for i, p in enumerate([500, 450, 480, 520, 500])]
+    r = resumo_do_historico(leituras, 440)
+    assert r["n"] == 5 and r["minimo"] == 450 and r["selo"] == "menor já visto"
+    assert resumo_do_historico(leituras, 460)["selo"] == "↓ 6% vs. média"       # média 490
+    assert resumo_do_historico(leituras, 489)["selo"] == ""                      # perto da média: sem selo
+    assert resumo_do_historico(leituras[:2], 100)["selo"] == ""                  # poucas leituras
+    assert resumo_do_historico([], 100) == {"n": 0}
+
+
+def test_resumo_marca_menor_fora_da_curva(tmp_path):
+    from monitor.historico import Historico
+    from monitor.resumo import montar_resumo
+
+    h, t = Historico(tmp_path), datetime(2026, 11, 22, 21, tzinfo=timezone.utc)
+    h.registrar([_oferta(522)], t)                                   # leitura isolada
+    for i, p in enumerate([2000, 2050, 1990, 2100, 2080, 2177]):
+        h.registrar([_oferta(p)], t + timedelta(hours=2 * (i + 1)))
+    agora = t + timedelta(hours=12)
+    texto = montar_resumo(h.csv, [_rota()], agora)
+    assert "menor: R$ 522,00" in texto and "leitura isolada" in texto and "~R$ 2.050,00" in texto
+
+
+
+def test_marcas_de_hospedagem_no_calendario():
+    from types import SimpleNamespace as N
+
+    from monitor.calendario import resumo_das_noites
+    from monitor.hospedagem import Noite
+
+    d = date(2027, 2, 4)
+    cfg = N(opcoes=lambda: [("g:lisboa", "🏠 Lisboa"), ("g:paris", "🏠 Paris"), ("casa", "👪 Casa"), ("sem", "🧳 Sem")])
+    ns = [Noite(d, "LIS", "g:lisboa", "g:lisboa"), Noite(d + timedelta(days=1), "LIS", "g:lisboa", "g:lisboa"),
+          Noite(d + timedelta(days=2), "CDG", "g:paris", "g:paris"), Noite(d + timedelta(days=3), "CDG", "sem", "g:paris"),
+          Noite(d + timedelta(days=4), "CDG", "aviao", "aviao")]
+    cs = [N(reserva=N(entrada=d, saida=d + timedelta(days=2)), total=743.0, situacao="ok"),
+          N(reserva=N(entrada=d + timedelta(days=2), saida=d + timedelta(days=3)), total=None, situacao="sem_preco")]
+    r = resumo_das_noites(ns, cs, cfg)
+    assert r[d] == ("🏨 Lisboa · R$ 743,00", "ok") and r[d + timedelta(days=1)] == ("🏨 Lisboa", "ok")
+    assert r[d + timedelta(days=2)] == ("🏨 Paris · a buscar", "busca")
+    assert r[d + timedelta(days=3)][1] == "aviso" and r[d + timedelta(days=4)][1] == "neutro"

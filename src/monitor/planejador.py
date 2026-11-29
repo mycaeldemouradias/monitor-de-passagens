@@ -67,13 +67,38 @@ class Plano:
 
 
 @lru_cache(maxsize=2)
-def _paises() -> dict[str, tuple[str, str]]:
-    """{código: (cidade, país)} do cadastro de aeroportos."""
+def _info() -> dict[str, tuple[str, str, str]]:
+    """{código: (cidade, país, continente)} do cadastro de aeroportos."""
     if not CSV_PADRAO.exists():
         return {}
     with open(CSV_PADRAO, newline="", encoding="utf-8") as f:
-        return {r["Código IATA"]: (r["Cidade"].split(" (")[0].strip(), r["País"]) for r in csv.DictReader(f)
-                if r.get("Código IATA")}
+        return {r["Código IATA"]: (r["Cidade"].split(" (")[0].strip(), r["País"], r.get("Continente", ""))
+                for r in csv.DictReader(f) if r.get("Código IATA")}
+
+
+def _paises() -> dict[str, tuple[str, str]]:
+    """{código: (cidade, país)}."""
+    return {c: (cid, pais) for c, (cid, pais, _cont) in _info().items()}
+
+
+#: grupos do filtro do calendário, na ordem da viagem
+CATEGORIAS = ["✈️ Ida (Brasil → exterior)", "🏝️ Via Cabo Verde", "🇪🇺 Dentro da Europa", "🏠 Volta (→ Brasil)", "🌐 Outros"]
+
+
+def categoria_da_viagem(origem: str, destino: str, casa: str = "Brasil") -> str:
+    """Em que grupo do filtro a viagem entra, pela geografia dos aeroportos."""
+    info = _info()
+    _, p_o, c_o = info.get(origem, ("", "", ""))
+    _, p_d, c_d = info.get(destino, ("", "", ""))
+    if "Cabo Verde" in (p_o, p_d):
+        return CATEGORIAS[1]
+    if p_o == casa and p_d != casa:
+        return CATEGORIAS[0]
+    if p_d == casa and p_o != casa:
+        return CATEGORIAS[3]
+    if c_o == c_d == "Europa":
+        return CATEGORIAS[2]
+    return CATEGORIAS[4]
 
 
 def lugares(codigos: set[str]) -> dict[str, frozenset[str]]:
