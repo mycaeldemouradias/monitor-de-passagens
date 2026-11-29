@@ -327,6 +327,19 @@ jobs:
         env:
           PAGINA_SENHA: ${{ secrets.PAGINA_SENHA }}
         run: python -m monitor.pagina "$RUNNER_TEMP/site"
+      # a mesma página trancada também vai para o Vercel (https://monitor-de-passagens.vercel.app);
+      # se o Vercel falhar, o GitHub Pages continua
+      - name: Enviar a página para o Vercel
+        continue-on-error: true
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then echo "Sem VERCEL_TOKEN: pulando o Vercel."; exit 0; fi
+          cp -r "$RUNNER_TEMP/site" "$RUNNER_TEMP/vercel"
+          cd "$RUNNER_TEMP/vercel"
+          npx --yes vercel@latest deploy --prod --yes --token "$VERCEL_TOKEN" 2>&1 | grep -vi token
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/site

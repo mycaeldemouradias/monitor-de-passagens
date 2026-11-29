@@ -23,7 +23,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
-from .calendario import MESES, _quando, calendario_html, cidade_curta, noites_do_calendario
+from .calendario import (CORES_PRECO_ESCURO, MESES, _quando, calendario_html, cidade_curta, cor_da_faixa,
+                         faixas_de_preco, menores_do_dia, noites_do_calendario)
 from .hospedagem import ler_config, ler_precos, link_com_datas, quarto
 from .config import CONFIG_PADRAO, Geral, _rota
 from .regras import brl
@@ -115,21 +116,27 @@ def conteudo(config: Path = CONFIG_PADRAO, dados: Path = RAIZ / "data", agora: d
               f'{quando:%d/%m/%Y às %H:%M} (horário de Recife). Só para ver: para mudar viagens, use o painel do Mac.</p>'
               if quando else "<h1>✈️ Monitor de passagens</h1><p>Ainda não há preços guardados.</p>"]
 
-    # menor preço atual de cada viagem
+    # menor preço de cada viagem: agora, menor já visto e a tendência (menor de cada dia de coleta)
+    series, minimos = _historico_por_viagem(lista, dados, agora)
     linhas_t = []
     for v in sorted(lista, key=lambda v: min(op.get(v["id"], {}) or [date.max])):
         dias = op.get(v["id"], {})
         if not dias:
-            linhas_t.append(f"<tr><td>{html.escape(nomes[v['id']])}</td><td colspan=3>ainda sem preço</td></tr>")
+            linhas_t.append(f"<tr><td>{html.escape(nomes[v['id']])}</td><td colspan=5>ainda sem preço</td></tr>")
             continue
         o = min(dias.values(), key=lambda o: o.preco)
         fonte = html.escape(NOMES_FONTES.get(o.fonte, o.fonte))
         if o.link:
             fonte = f'<a href="{html.escape(o.link)}" target="_blank" rel="noopener">{fonte}</a>'
-        linhas_t.append(f"<tr><td>{html.escape(nomes[v['id']])}</td><td><b>{brl(o.preco)}</b></td>"
-                        f"<td>{o.data:%d/%m/%Y}</td><td>{fonte}</td></tr>")
-    partes.append('<h2>💰 Menor preço de cada viagem</h2><div class="rolar"><table class="precos"><tr><th>Viagem</th>'
-                  "<th>Preço</th><th>Data</th><th>Onde</th></tr>" + "".join(linhas_t) + "</table></div>")
+        menor = minimos.get(v["id"])
+        selo = '<span class="selo">menor já visto</span>' if menor and o.preco <= menor[0] + 0.005 else ""
+        menor_txt = f"{brl(menor[0])} <span class=\"nota\">({menor[1]:%d/%m})</span>" if menor else "—"
+        linhas_t.append(f"<tr><td>{html.escape(nomes[v['id']])}</td><td><b>{brl(o.preco)}</b>{selo}</td>"
+                        f"<td>{o.data:%d/%m/%Y}</td><td>{menor_txt}</td><td>{_mini_grafico(series.get(v['id'], []))}</td>"
+                        f"<td>{fonte}</td></tr>")
+    partes.append('<h2>💰 Preços de cada viagem</h2><div class="rolar"><table class="precos"><tr><th>Viagem</th>'
+                  "<th>Agora</th><th>Data do voo</th><th>Menor já visto</th><th>Tendência</th><th>Onde</th></tr>"
+                  + "".join(linhas_t) + "</table></div>")
 
     # as ligações servem só para avisar (choque / estadia mínima): o site não monta roteiros sozinho
     cfg = ler_config(config.parent / "hospedagens.yaml")
@@ -137,26 +144,87 @@ def conteudo(config: Path = CONFIG_PADRAO, dados: Path = RAIZ / "data", agora: d
     rts: list = []
     cenarios: list[Cenario | None] = [None]
 
-    # calendário (um por roteiro; o fundo mostra em que cidade você estaria)
+    # calendário com as visões do monitor (Todos os voos, Mapa, 3 por dia), no tema escuro
     if ids:
         meses = sorted({(d.year, d.month) for r in ids for d in op[r]})
+        adultos = {v["id"]: max(int(v.get("adultos") or 1), 1) for v in lista}
+        faixas = faixas_de_preco([o.preco for o in menores_do_dia(op, ids).values()])
+        visoes = [("todos", "📋 Todos os voos", None), ("mapa", "🗺️ Mapa de preços", None), ("detalhado", "🔎 3 por dia", 3)]
         cals = []
-        for i, cen in enumerate(cenarios):
-            nts = noites_do_calendario(rts[i].noites, rts[i].custos, cfg) if rts else None
+        for i, (modo, _rot, maximo) in enumerate(visoes):
             corpo = "".join(f"<h3>{MESES[m - 1].capitalize()} de {a}</h3><div class=\"rolar\">"
-                            + calendario_html(a, m, op, ids, cen, nomes, voos, rotas_lig, clicavel=True, noites=nts,
-                                              adultos={v["id"]: max(int(v.get("adultos") or 1), 1) for v in lista})
+                            + calendario_html(a, m, op, ids, None, nomes, voos, rotas_lig, clicavel=True, adultos=adultos,
+                                              modo=modo, max_por_dia=maximo, faixas=faixas, tema="escuro", agora=agora)
                             + "</div>" for a, m in meses)
-            cals.append(f'<div class="cen" data-i="{i}"{"" if i == 0 else " hidden"}>{corpo}</div>')
-        partes.append('<h2>📅 Calendário</h2><p class="nota">Toque num voo para pôr ou tirar da sua simulação '
-                      '(azul = escolhido). <b>★ verde</b> = o mais barato do dia para o mesmo destino ou da mesma '
-                      'origem. ❌ vermelho = choque de horário. 🌙 = onde você dorme: troque na lista de cada noite '
-                      '(noites seguidas no mesmo lugar = uma reserva). Passe o dedo para o lado para ver a semana toda.</p>'
+            cals.append(f'<div class="cen" data-i="{i}"{"" if i == 0 else " hidden"}>{_legenda_site(modo, faixas)}{corpo}</div>')
+        botoes = "".join(f'<button class="aba{" ativa" if i == 0 else ""}" data-i="{i}">{rot}</button>'
+                         for i, (_m, rot, _x) in enumerate(visoes))
+        partes.append('<h2>📅 Calendário</h2><div class="abas">' + botoes + '</div><p class="nota">Toque num voo para pôr '
+                      'ou tirar da sua simulação (azul). Passe o dedo para o lado para ver a semana toda.</p>'
                       '<div id="soma" class="soma"></div>' + "".join(cals))
     partes.append('<p class="nota">Preços da última coleta de cada data; podem ter mudado. Bilhetes separados: '
                   "se um voo atrasar, o seguinte não é protegido.</p>")
     return (_MOLDE.replace("{{CORPO}}", "".join(partes)).replace("{{HOSP}}", json.dumps(_tabela_hospedagem(cfg, precos)))
             .replace("{{PESSOAS}}", str(cfg.hospedes if cfg else 1)))
+
+
+def _historico_por_viagem(lista: list[dict], dados: Path, agora: datetime) -> tuple[dict, dict]:
+    """({viagem: [menor preço de cada dia de coleta]}, {viagem: (menor já visto, data da coleta)}), só nas buscas
+    que a viagem faz hoje."""
+    hoje = hoje_recife(agora)
+    chave_viagem = {}
+    for v in lista:
+        try:
+            for c in consultas(v, hoje):
+                chave_viagem[c.chave] = v["id"]
+        except Exception:  # noqa: BLE001
+            pass
+    por_dia: dict = {}
+    minimos: dict = {}
+    arq = dados / "historico_precos.csv"
+    if arq.exists():
+        with open(arq, newline="", encoding="utf-8") as f:
+            for l in csv.DictReader(f):
+                r = chave_viagem.get(l.get("chave"))
+                if not r:
+                    continue
+                try:
+                    preco, quando = float(l["preco"]), datetime.fromisoformat(l["data_hora_utc"]).astimezone(FUSO)
+                except (KeyError, ValueError):
+                    continue
+                d = por_dia.setdefault(r, {})
+                d[quando.date()] = min(preco, d.get(quando.date(), preco))
+                if r not in minimos or preco < minimos[r][0]:
+                    minimos[r] = (preco, quando)
+    return {r: [p for _d, p in sorted(d.items())] for r, d in por_dia.items()}, minimos
+
+
+def _mini_grafico(valores: list[float], largura: int = 110, altura: int = 26) -> str:
+    """Linha pequena (SVG) com o menor preço de cada dia de coleta."""
+    if len(valores) < 2:
+        return ""
+    lo, hi = min(valores), max(valores)
+    faixa = (hi - lo) or 1
+    passo = largura / (len(valores) - 1)
+    pts = " ".join(f"{i * passo:.1f},{altura - 2 - (v - lo) / faixa * (altura - 4):.1f}" for i, v in enumerate(valores))
+    cor = "#22c55e" if valores[-1] <= valores[0] else "#f59e0b"
+    return (f'<svg width="{largura}" height="{altura}" viewBox="0 0 {largura} {altura}" aria-label="tendência">'
+            f'<polyline fill="none" stroke="{cor}" stroke-width="1.8" points="{pts}"/></svg>')
+
+
+def _legenda_site(modo: str, faixas: list) -> str:
+    if modo == "mapa" and faixas:
+        nomes_f = {1: ["preço único"], 2: ["mais barato", "mais caro"], 3: ["mais barato", "médio", "mais caro"]}.get(
+            len(faixas), ["mais barato", "barato", "médio", "mais caro"])
+        itens = "".join(f'<span><i style="background:{cor_da_faixa(i, len(faixas), True)}"></i>{nomes_f[i]}: '
+                        f'{brl(de)} – {brl(ate)}</span>' for i, (de, ate) in enumerate(faixas))
+        return f'<div class="leg">{itens}<span class="nota">menor preço de cada dia</span></div>'
+    if modo == "todos":
+        itens = "".join(f'<span><i style="background:{c}"></i>{n}</span>' for c, n in
+                        zip(CORES_PRECO_ESCURO, ["dia mais barato do trecho", "barato", "médio", "mais caro"]))
+        return (f'<div class="leg">{itens}<span class="nota">valores em R$ sem centavos; a cor compara o trecho com ele '
+                'mesmo nos outros dias</span></div>')
+    return '<div class="leg"><span class="nota">até 3 voos por dia, com horário e escalas</span></div>'
 
 
 def _tabela_hospedagem(cfg, precos: dict) -> dict:
@@ -181,21 +249,25 @@ def _tabela_hospedagem(cfg, precos: dict) -> dict:
 _MOLDE = """<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Monitor de passagens</title>
 <style>
-:root{color-scheme:light}
-body{font-family:-apple-system,system-ui,sans-serif;margin:0 auto;padding:16px;max-width:1200px;background:#fff;color:#111827}
+:root{color-scheme:dark}
+body{font-family:-apple-system,system-ui,sans-serif;margin:0 auto;padding:16px;max-width:1280px;background:#0e1117;color:#e5e7eb}
 h1{font-size:1.6rem;margin:.2em 0}h2{margin-top:1.6em;font-size:1.25rem}h3{margin:1.2em 0 .4em}
-.sub,.nota{color:#4b5563;font-size:.9rem}a{color:#1d4ed8}
+.sub,.nota{color:#9ca3af;font-size:.9rem}a{color:#93c5fd}
 .rolar{overflow-x:auto;-webkit-overflow-scrolling:touch}.rolar table.cal{min-width:760px}
 table.precos{border-collapse:collapse;width:100%;font-size:.95rem}
-table.precos td,table.precos th{border-bottom:1px solid #e5e7eb;padding:6px;text-align:left;white-space:nowrap}
+table.precos td,table.precos th{border-bottom:1px solid #2b3442;padding:6px;text-align:left;white-space:nowrap}
+table.precos th{color:#9ca3af;font-weight:600}
 table.precos td:first-child{white-space:normal;overflow-wrap:anywhere}
 .abas{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.aba{border:1px solid #d1d5db;background:#f9fafb;border-radius:8px;padding:6px 10px;font-size:.95rem;cursor:pointer}
-.aba.ativa{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
-ul.roteiro{padding-left:0;list-style:none}ul.roteiro li{margin:6px 0}li.estadia{color:#4b5563;font-size:.9rem}
+.aba{border:1px solid #374151;background:#1f2937;color:#e5e7eb;border-radius:8px;padding:6px 12px;font-size:.95rem;cursor:pointer}
+.aba.ativa{background:#2563eb;color:#fff;border-color:#2563eb}
+ul.roteiro{padding-left:0;list-style:none}ul.roteiro li{margin:6px 0}li.estadia{color:#9ca3af;font-size:.9rem}
 .cal .chip[data-id]{cursor:pointer}
-.soma{position:sticky;top:0;z-index:5;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 12px;margin:8px 0}
-.soma.erro{background:#fef2f2;border-color:#fecaca}
+.soma{position:sticky;top:0;z-index:5;background:#172554;border:1px solid #1e3a8a;border-radius:8px;padding:8px 12px;margin:8px 0}
+.leg{font-size:.85rem;margin:6px 0;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.leg i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:5px}
+.selo{background:#14532d;color:#bbf7d0;border-radius:6px;padding:1px 6px;font-size:.8rem;margin-left:6px}
+.soma.erro{background:#450a0a;border-color:#7f1d1d}
 </style></head><body>{{CORPO}}
 <script>
 const abas=document.querySelectorAll('.aba');
