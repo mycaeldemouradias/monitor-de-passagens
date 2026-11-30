@@ -200,7 +200,29 @@ def historico() -> pd.DataFrame:
     arq = DADOS / "historico_precos.csv"
     if not arq.exists():
         return pd.DataFrame()
-    return _ler_csv(str(arq), arq.stat().st_mtime)
+    df = _ler_csv(str(arq), arq.stat().st_mtime)
+    # um nº de pessoas por viagem, sem misturar: em 29/11/2026 tudo passou de 1 para 2 adultos. Enquanto a
+    # viagem não tem nenhum preço de 2 pessoas, continua mostrando os de 1 (ver adultos_em_uso)
+    if not df.empty and "adultos" in df.columns:
+        uso = adultos_em_uso(viagens())
+        df = df[[str(uso.get(r, a or 1)) == (a or "1") for r, a in zip(df["rota_id"], df["adultos"])]]
+    return df
+
+
+def adultos_em_uso(lista: list[dict]) -> dict[str, int]:
+    """Nº de pessoas dos preços mostrados de cada viagem: o cadastrado, ou, se ainda não há nenhum preço
+    com ele (logo depois de mudar), o nº dos preços antigos. Quando chega a 1ª busca nova, troca sozinho."""
+    arq = DADOS / "historico_precos.csv"
+    if not arq.exists():
+        return {v["id"]: _limitar(v.get("adultos") or 1, 1, 9) for v in lista}
+    bruto = _ler_csv(str(arq), arq.stat().st_mtime)
+    tem = {r: set(a) for r, a in bruto.groupby("rota_id")["adultos"].unique().items()} if not bruto.empty else {}
+    saida = {}
+    for v in lista:
+        atual = _limitar(v.get("adultos") or 1, 1, 9)
+        vistos = {int(a) for a in tem.get(v["id"], set()) if str(a).isdigit()}
+        saida[v["id"]] = atual if atual in vistos or not vistos else max(vistos)
+    return saida
 
 
 def sem_dados() -> None:
@@ -750,10 +772,11 @@ def chaves_atuais(lista: list[dict]) -> set[str]:
     """As buscas exatas que as viagens ativas fazem AGORA (datas, volta, adultos). Preços de configurações
     antigas (ex.: antes de mudar a data ou o nº de adultos) ficam de fora."""
     chaves: set[str] = set()
+    uso = adultos_em_uso(lista)
     for v in lista:
         if v.get("ativa", True):
             try:
-                chaves |= {c.chave for c in consultas(v)}
+                chaves |= {c.chave.rsplit("|", 1)[0] + f"|{uso.get(v['id'], c.adultos)}" for c in consultas(v)}
             except Exception:  # noqa: BLE001
                 pass
     return chaves
@@ -828,7 +851,8 @@ def trocar_noite(escolhas: dict, noite: dict, ns: list) -> dict:
 
 
 def adultos_por_viagem(lista: list[dict]) -> dict[str, int]:
-    return {v["id"]: _limitar(v.get("adultos") or 1, 1, 9) for v in lista}
+    """Nº de pessoas dos preços mostrados (para dividir o total da busca por pessoa)."""
+    return adultos_em_uso(lista)
 
 
 def mostrar_total_hospedagem(voos_pp: float, hosp: float, sem_preco: int, cs: list, cfg, precos: dict) -> None:
@@ -2654,6 +2678,15 @@ def barra_status() -> None:
         linhas.append(f"🕐 Última coleta: **{ult.astimezone(ZoneInfo(FUSO)):%d/%m %H:%M}** ({ha_quanto(horas_desde(ult, agora))})")
     except (OSError, ValueError, KeyError):
         linhas.append("🕐 Última coleta: —")
+    try:
+        lista_v = [v for v in viagens() if v.get("ativa", True)]
+        uso = adultos_em_uso(lista_v)
+        antigas = sum(1 for v in lista_v if uso.get(v["id"]) != _limitar(v.get("adultos") or 1, 1, 9))
+        if antigas:
+            linhas.append(f"⏳ **{antigas} viagem(ns)** ainda mostram o preço antigo (de 1 pessoa): trocam sozinhas "
+                          "quando chegar a 1ª busca com o nº de pessoas novo")
+    except Exception:  # noqa: BLE001 — o aviso nunca derruba a lateral
+        pass
     if not os.getenv("MONITOR_DADOS"):
         runs = _execucoes_recentes()
         if any(r["status"] != "completed" for r in runs):

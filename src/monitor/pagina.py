@@ -134,7 +134,10 @@ def conteudo(config: Path = CONFIG_PADRAO, dados: Path = RAIZ / "data", agora: d
         linhas_t.append(f"<tr><td>{html.escape(nomes[v['id']])}</td><td><b>{brl(o.preco)}</b>{selo}</td>"
                         f"<td>{o.data:%d/%m/%Y}</td><td>{menor_txt}</td><td>{_mini_grafico(series.get(v['id'], []))}</td>"
                         f"<td>{fonte}</td></tr>")
-    partes.append('<h2>💰 Preços de cada viagem</h2><div class="rolar"><table class="precos"><tr><th>Viagem</th>'
+    qtd = {max(int(v.get("adultos") or 1), 1) for v in lista} or {1}
+    aviso_pessoas = (f'<p class="nota">Preços = total da passagem para {(n := qtd.pop())} pessoa{"s" if n > 1 else ""}, como o monitor busca.</p>'
+                     if len(qtd) == 1 else '<p class="nota">Preços = total da passagem para o nº de pessoas de cada viagem.</p>')
+    partes.append('<h2>💰 Preços de cada viagem</h2>' + aviso_pessoas + '<div class="rolar"><table class="precos"><tr><th>Viagem</th>'
                   "<th>Agora</th><th>Data do voo</th><th>Menor já visto</th><th>Tendência</th><th>Onde</th></tr>"
                   + "".join(linhas_t) + "</table></div>")
 
