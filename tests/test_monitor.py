@@ -1129,3 +1129,26 @@ def test_marcas_de_hospedagem_no_calendario():
     assert r[d] == ("🏨 Lisboa · R$ 743,00", "ok") and r[d + timedelta(days=1)] == ("🏨 Lisboa", "ok")
     assert r[d + timedelta(days=2)] == ("🏨 Paris · a buscar", "busca")
     assert r[d + timedelta(days=3)][1] == "aviso" and r[d + timedelta(days=4)][1] == "neutro"
+
+
+def test_rodadas_alternam_entre_cadastro_e_uma_pessoa(tmp_path, monkeypatch):
+    import json
+    from datetime import date
+    from monitor.__main__ import para_uma_pessoa, rodada_de_uma_pessoa
+    from monitor.models import Rota
+
+    arq = tmp_path / "ultima_execucao.json"
+    arq.write_text(json.dumps({"pessoas": "cadastro"}))
+    assert rodada_de_uma_pessoa(tmp_path) is False          # sem a variável (Mac/testes): sempre o cadastro
+    monkeypatch.setenv("MONITOR_ALTERNAR_PESSOAS", "1")
+    assert rodada_de_uma_pessoa(tmp_path) is True           # a última foi do cadastro → agora 1 pessoa
+    arq.write_text(json.dumps({"pessoas": "1"}))
+    assert rodada_de_uma_pessoa(tmp_path) is False          # a última foi de 1 → volta ao cadastro
+    arq.write_text(json.dumps({}))
+    assert rodada_de_uma_pessoa(tmp_path) is False          # rodada antiga, sem a marca → cadastro
+
+    r = Rota(id="x", origem="REC", destino="LIS", idas=[date(2027, 2, 7)], adultos=2, preco_alvo=4000)
+    um = para_uma_pessoa(r)
+    assert (um.adultos, um.preco_alvo, r.adultos) == (1, 2000, 2)
+    sozinho = Rota(id="y", origem="REC", destino="LIS", idas=[date(2027, 2, 7)], adultos=1, preco_alvo=900)
+    assert para_uma_pessoa(sozinho) is sozinho

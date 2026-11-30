@@ -29,6 +29,8 @@ env:
   # repositório público: os registros não mostram rotas, datas nem preços
   MONITOR_PRIVADO: "1"
   MONITOR_CHAVE: ${{ secrets.MONITOR_CHAVE }}
+  # rodadas alternadas: uma com o nº de pessoas cadastrado (2), a seguinte com 1 pessoa (ultima_execucao.json)
+  MONITOR_ALTERNAR_PESSOAS: "1"
 
 jobs:
   # O MCP do Skiplagged respondeu HTTP 429 em rajadas maiores. Usamos até 8 consultas por parte e
@@ -50,8 +52,8 @@ jobs:
           cache: pip
       - name: Instalar dependências
         run: pip install -r requirements.txt
-      - name: Abrir o cofre (viagens)
-        run: python -m monitor.cofre abrir config
+      - name: Abrir o cofre (viagens e última rodada, para saber se esta é de 1 ou 2 pessoas)
+        run: python -m monitor.cofre abrir tudo
       - name: Contar as datas
         id: conta
         run: |

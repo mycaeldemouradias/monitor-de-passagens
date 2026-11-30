@@ -71,7 +71,8 @@ def montar_resumo(arq_csv: Path, rotas: list[Rota], agora: datetime, todas: list
     for rota in rotas:
         da_rota = [l for l in linhas if l.get("rota_id") == rota.id]
         atuais = [l for l in da_rota if l["_ts"] == agora]
-        titulo = f"\n✈️ {rota.nome or rota.id} — {rota.origem} → {rota.destino}"
+        pessoas = f" · {rota.adultos} pessoa{'s' if rota.adultos > 1 else ''}"
+        titulo = f"\n✈️ {rota.nome or rota.id} — {rota.origem} → {rota.destino}{pessoas}"
         if not atuais:
             partes.append(f"{titulo}\nsem preço retornado nesta rodada")
             continue

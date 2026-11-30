@@ -96,9 +96,34 @@ def mensagem(oferta: Oferta, motivos: list[str]) -> str:
     return "\n".join(linhas)
 
 
+def rodada_de_uma_pessoa(dados: Path) -> bool:
+    """Alterna as rodadas: uma com o nº de pessoas cadastrado (ex.: 2), a seguinte com 1 pessoa (decisão do
+    Mycael, 29/11/2026). Só no GitHub (MONITOR_ALTERNAR_PESSOAS=1); no Mac e nos testes vale o cadastro.
+    Todas as partes de uma rodada leem o mesmo ultima_execucao.json, então decidem igual."""
+    if os.getenv("MONITOR_ALTERNAR_PESSOAS") != "1":
+        return False
+    try:
+        ultima = json.loads((dados / "ultima_execucao.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return ultima.get("pessoas") == "cadastro"
+
+
+def para_uma_pessoa(rota: Rota) -> Rota:
+    """A mesma viagem buscando 1 pessoa; o preço-alvo (total do grupo) vira o de 1 pessoa."""
+    if rota.adultos <= 1:
+        return rota
+    alvo = round(rota.preco_alvo / rota.adultos, 2) if rota.preco_alvo else rota.preco_alvo
+    return replace(rota, adultos=1, preco_alvo=alvo)
+
+
 def executar(args: argparse.Namespace) -> int:
     cfg = carregar(Path(args.config), Path(args.sites))
     dados = Path(args.dados)
+    uma_pessoa = rodada_de_uma_pessoa(dados)
+    if uma_pessoa:
+        cfg.rotas = [para_uma_pessoa(r) for r in cfg.rotas]
+        log.info("Rodada de 1 pessoa (a próxima volta ao nº de pessoas cadastrado).")
     historico, estado = Historico(dados), Estado(dados)
     inicio = agora()
 
@@ -324,6 +349,7 @@ def executar(args: argparse.Namespace) -> int:
         (dados / "ultima_execucao.json").write_text(json.dumps({
             "data_hora_utc": inicio.isoformat(), "fontes": resumo,
             "precos_registrados": len(ofertas), "alertas": len(alertas),
+            "pessoas": "1" if uma_pessoa else "cadastro",
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     _resumo_github(resumo, melhores, alertas)

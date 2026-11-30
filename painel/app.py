@@ -210,8 +210,9 @@ def historico() -> pd.DataFrame:
 
 
 def adultos_em_uso(lista: list[dict]) -> dict[str, int]:
-    """Nº de pessoas dos preços mostrados de cada viagem: o cadastrado, ou, se ainda não há nenhum preço
-    com ele (logo depois de mudar), o nº dos preços antigos. Quando chega a 1ª busca nova, troca sozinho."""
+    """Nº de pessoas dos preços mostrados de cada viagem: o escolhido no topo (👥 o cadastrado ou 👤 1), ou, se
+    a viagem ainda não tem nenhum preço com ele, o que ela tiver. Quando chega a busca certa, troca sozinho."""
+    quer_um = _sim_ler().get("pessoas", "grupo") == "1"
     arq = DADOS / "historico_precos.csv"
     if not arq.exists():
         return {v["id"]: _limitar(v.get("adultos") or 1, 1, 9) for v in lista}
@@ -219,9 +220,10 @@ def adultos_em_uso(lista: list[dict]) -> dict[str, int]:
     tem = {r: set(a) for r, a in bruto.groupby("rota_id")["adultos"].unique().items()} if not bruto.empty else {}
     saida = {}
     for v in lista:
-        atual = _limitar(v.get("adultos") or 1, 1, 9)
+        cadastro = _limitar(v.get("adultos") or 1, 1, 9)
+        atual = 1 if quer_um else cadastro
         vistos = {int(a) for a in tem.get(v["id"], set()) if str(a).isdigit()}
-        saida[v["id"]] = atual if atual in vistos or not vistos else max(vistos)
+        saida[v["id"]] = atual if atual in vistos or not vistos else (cadastro if cadastro in vistos else max(vistos))
     return saida
 
 
@@ -967,9 +969,21 @@ def escolher_tema() -> None:
         st.rerun()
     st.markdown(CSS_COMUM, unsafe_allow_html=True)
     with st.container(horizontal=True, horizontal_alignment="right"):
+        pess = _sim_ler().get("pessoas", "grupo")
+        nova_p = st.segmented_control("Preços para", ["grupo", "1"], default=pess, key="pessoas_painel",
+                                      label_visibility="collapsed",
+                                      help="As buscas alternam: uma rodada com 2 pessoas, a seguinte com 1. Escolha "
+                                           "quais preços ver. Se uma viagem ainda não tem o preço pedido, mostra o outro "
+                                           "(o aviso ⏳ na lateral diz quantas).",
+                                      format_func=lambda t: "👥 2 pessoas" if t == "grupo" else "👤 1 pessoa")
         novo = st.segmented_control("Tema", ["escuro", "claro"], default=pref, key="tema_painel",
                                     label_visibility="collapsed",
                                     format_func=lambda t: "🌙 Escuro" if t == "escuro" else "☀️ Claro")
+    if nova_p and nova_p != pess:
+        arq = _sim_ler()
+        arq["pessoas"] = nova_p
+        _sim_gravar(arq)
+        st.rerun()
     if novo and novo != pref:
         arq = _sim_ler()
         arq["tema"] = novo
@@ -2681,10 +2695,12 @@ def barra_status() -> None:
     try:
         lista_v = [v for v in viagens() if v.get("ativa", True)]
         uso = adultos_em_uso(lista_v)
-        antigas = sum(1 for v in lista_v if uso.get(v["id"]) != _limitar(v.get("adultos") or 1, 1, 9))
-        if antigas:
-            linhas.append(f"⏳ **{antigas} viagem(ns)** ainda mostram o preço antigo (de 1 pessoa): trocam sozinhas "
-                          "quando chegar a 1ª busca com o nº de pessoas novo")
+        quer_um = _sim_ler().get("pessoas", "grupo") == "1"
+        pedido = lambda v: 1 if quer_um else _limitar(v.get("adultos") or 1, 1, 9)  # noqa: E731
+        outras = sum(1 for v in lista_v if uso.get(v["id"]) != pedido(v))
+        if outras:
+            linhas.append(f"⏳ **{outras} viagem(ns)** ainda sem preço para {'1 pessoa' if quer_um else '2 pessoas'}: "
+                          "mostram o outro até a busca certa chegar (as rodadas alternam 2 e 1 pessoa)")
     except Exception:  # noqa: BLE001 — o aviso nunca derruba a lateral
         pass
     if not os.getenv("MONITOR_DADOS"):
